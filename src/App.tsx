@@ -24,8 +24,10 @@ import { SEED_CONFIG, SEED_PIECES, SEED_SUPPLIERS } from './seedData';
 import { KEYS, idbSet, loadAllData } from './storage';
 import {
   fetchRemotePieces,
+  getServerUrl,
   isServerConfigured,
   resolveActiveServerUrl,
+  subscribeToServerEvents,
   syncPendingPieces,
   upsertPieceToCloud,
   upsertUserPresence,
@@ -51,6 +53,7 @@ export function App() {
   const [selectedPiece, setSelectedPiece] = useState<PropagandaPiece | null>(null);
   const [monitorMode, setMonitorMode] = useState<boolean>(() => window.location.hash === '#monitor');
   const [toastMsg, setToastMsg] = useState('');
+  const [serverReady, setServerReady] = useState(false);
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem('app_theme_v1');
@@ -71,11 +74,14 @@ export function App() {
 
       if (navigator.onLine && isServerConfigured()) {
         await resolveActiveServerUrl();
+        setServerReady(true);
         const remote = await fetchRemotePieces();
         if (remote && remote.length > 0) {
           setPieces(remote);
           void idbSet(KEYS.PIECES, remote);
         }
+      } else {
+        setServerReady(true);
       }
     });
   }, []);
@@ -98,9 +104,9 @@ export function App() {
     };
   }, [selectedPiece]);
 
-  // Reportar presencia, pantalla actual y última actividad al Administrador
+  // Reportar presencia, pantalla actual y última actividad en tiempo real
   useEffect(() => {
-    if (!session?.authenticated || !isOnline || !isServerConfigured()) return;
+    if (!serverReady || !session?.authenticated || !isOnline || !isServerConfigured()) return;
 
     const sendHeartbeat = () => {
       const lastPiece = pieces.find(
@@ -120,10 +126,41 @@ export function App() {
       });
     };
 
+    const handlePageHide = () => {
+      const base = getServerUrl();
+      if (!base || !navigator.sendBeacon) return;
+      const payload = JSON.stringify({
+        username: session.username ?? session.userName,
+        fullName: session.userName,
+        role: session.role,
+        isOnline: false,
+        currentScreen: 'desconectado',
+        activeMaterials: [],
+        lastAction: 'Cerró la app',
+        updatedAt: new Date().toISOString(),
+      });
+      navigator.sendBeacon(`${base}/api/users/presence`, new Blob([payload], { type: 'text/plain' }));
+    };
+
     sendHeartbeat();
-    const timer = setInterval(sendHeartbeat, 30000);
-    return () => clearInterval(timer);
-  }, [session, tab, monitorMode, isOnline, pieces]);
+    const timer = setInterval(sendHeartbeat, 15000);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [serverReady, session, tab, monitorMode, isOnline, pieces]);
+
+  // Escuchar cambios en tiempo real desde el servidor PC
+  useEffect(() => {
+    if (!serverReady || !session?.authenticated || !isOnline || !isServerConfigured()) return;
+    return subscribeToServerEvents({
+      onPieces: (remote) => {
+        setPieces(remote);
+        void idbSet(KEYS.PIECES, remote);
+      },
+    });
+  }, [serverReady, session?.authenticated, isOnline]);
 
   const navigateTo = (next: TabKey) => {
     if (next !== tab) {

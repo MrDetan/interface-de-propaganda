@@ -68,19 +68,24 @@ export function AdminApp() {
   useEffect(() => {
     if (!auth) return;
     let unsubscribe = () => {};
+    let timer: ReturnType<typeof setInterval> | undefined;
+
+    const pullAll = () => {
+      if (!isServerConfigured()) return;
+      void Promise.all([
+        fetchRemotePieces(),
+        fetchRemoteUsers(),
+        fetchRemoteTickets(),
+      ]).then(([p, u, t]) => {
+        if (p) setPieces(p);
+        if (u) setUsers(u);
+        if (t) setTickets(t);
+        setLastSync(new Date().toLocaleTimeString('es-MX'));
+      });
+    };
+
     void resolveActiveServerUrl().then(() => {
-      if (isServerConfigured()) {
-        void Promise.all([
-          fetchRemotePieces(),
-          fetchRemoteUsers(),
-          fetchRemoteTickets(),
-        ]).then(([p, u, t]) => {
-          if (p) setPieces(p);
-          if (u) setUsers(u);
-          if (t) setTickets(t);
-          setLastSync(new Date().toLocaleTimeString('es-MX'));
-        });
-      }
+      pullAll();
       unsubscribe = subscribeToServerEvents({
         onPieces: (p) => {
           setPieces(p);
@@ -95,9 +100,11 @@ export function AdminApp() {
           setLastSync(new Date().toLocaleTimeString('es-MX'));
         },
       });
+      timer = setInterval(pullAll, 5000);
     });
 
     return () => {
+      if (timer) clearInterval(timer);
       unsubscribe();
     };
   }, [auth]);
