@@ -1,11 +1,31 @@
-Add-Type -AssemblyName System.Windows.Forms
+﻿Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-$script:serverProc = $null
-$script:tunnelProc = $null
+$script:pidFile = Join-Path $env:TEMP "propaganda_server_pids.json"
 $script:tunnelLog = Join-Path $env:TEMP "cloudflared_propaganda.log"
 $script:gistId = "06c05ae97551ae8bead964a16730e223"
 $workDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+function Get-SavedPids {
+  if (Test-Path $script:pidFile) {
+    try { return Get-Content $script:pidFile -Raw | ConvertFrom-Json } catch {}
+  }
+  return $null
+}
+
+function Test-ServerAlive {
+  $pids = Get-SavedPids
+  if ($null -ne $pids -and $pids.serverPid) {
+    $proc = Get-Process -Id $pids.serverPid -ErrorAction SilentlyContinue
+    if ($null -ne $proc) { return $true }
+  }
+  try {
+    $resp = Invoke-WebRequest -Uri "http://localhost:3001/api/health" -TimeoutSec 1 -UseBasicParsing -ErrorAction Stop
+    return ($resp.StatusCode -eq 200)
+  } catch {
+    return $false
+  }
+}
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "Servidor Local · Interface de Propaganda"
@@ -15,9 +35,7 @@ $form.FormBorderStyle = "FixedDialog"
 $form.MaximizeBox = $false
 
 $lblStatus = New-Object System.Windows.Forms.Label
-$lblStatus.Text = "Estado: APAGADO"
 $lblStatus.Font = New-Object System.Drawing.Font("Segoe UI", 12, [System.Drawing.FontStyle]::Bold)
-$lblStatus.ForeColor = [System.Drawing.Color]::DarkRed
 $lblStatus.Location = New-Object System.Drawing.Point(20, 18)
 $lblStatus.Size = New-Object System.Drawing.Size(380, 28)
 $form.Controls.Add($lblStatus)
@@ -44,7 +62,6 @@ $btnCopy.Size = New-Object System.Drawing.Size(90, 26)
 $form.Controls.Add($btnCopy)
 
 $lblInfo = New-Object System.Windows.Forms.Label
-$lblInfo.Text = "Auto-conexion: Esperando encendido...`nDatos y fotos en: server\data\"
 $lblInfo.Font = New-Object System.Drawing.Font("Segoe UI", 8.5)
 $lblInfo.ForeColor = [System.Drawing.Color]::DimGray
 $lblInfo.Location = New-Object System.Drawing.Point(20, 118)
@@ -66,11 +83,26 @@ $btnStop.Text = "APAGAR SERVIDOR"
 $btnStop.BackColor = [System.Drawing.Color]::FromArgb(220, 38, 38)
 $btnStop.ForeColor = [System.Drawing.Color]::White
 $btnStop.FlatStyle = "Flat"
-$btnStop.Enabled = $false
 $btnStop.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
 $btnStop.Location = New-Object System.Drawing.Point(216, 175)
 $btnStop.Size = New-Object System.Drawing.Size(182, 50)
 $form.Controls.Add($btnStop)
+
+function Sync-UiState {
+  if (Test-ServerAlive) {
+    $lblStatus.Text = "Estado: ENCENDIDO"
+    $lblStatus.ForeColor = [System.Drawing.Color]::DarkGreen
+    $lblInfo.Text = "Servidor corriendo en segundo plano (puedes cerrar esta ventana)`nDatos y fotos en: server\data\"
+    $btnStart.Enabled = $false
+    $btnStop.Enabled = $true
+  } else {
+    $lblStatus.Text = "Estado: APAGADO"
+    $lblStatus.ForeColor = [System.Drawing.Color]::DarkRed
+    $lblInfo.Text = "Auto-conexion: Esperando encendido...`nDatos y fotos en: server\data\"
+    $btnStart.Enabled = $true
+    $btnStop.Enabled = $false
+  }
+}
 
 $pollTimer = New-Object System.Windows.Forms.Timer
 $pollTimer.Interval = 1000
@@ -84,7 +116,7 @@ $pollTimer.Add_Tick({
       $jsonFile = Join-Path $env:TEMP "server.json"
       "{`"serverUrl`":`"$tunnelUrl`"}" | Out-File -FilePath $jsonFile -Encoding utf8 -NoNewline
       Start-Process -FilePath "gh" -ArgumentList "gist edit $($script:gistId) `"$jsonFile`"" -NoNewWindow -Wait
-      $lblInfo.Text = "Auto-conexion lista: telefonos conectados automaticamente`nDatos y fotos en: server\data\"
+      $lblInfo.Text = "Servidor activo en segundo plano (puedes cerrar esta ventana)`nDatos y fotos en: server\data\"
     }
   }
 })
@@ -95,61 +127,54 @@ $btnCopy.Add_Click({
 })
 
 $btnStart.Add_Click({
-  if ($null -eq $script:serverProc -or $script:serverProc.HasExited) {
+  if (-not (Test-ServerAlive)) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = "node"
     $psi.Arguments = "server/index.mjs"
     $psi.WorkingDirectory = $workDir
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
-    $script:serverProc = [System.Diagnostics.Process]::Start($psi)
+    $serverProc = [System.Diagnostics.Process]::Start($psi)
 
+    $tunnelPid = $null
     if (Test-Path $script:tunnelLog) { Remove-Item $script:tunnelLog -Force -ErrorAction SilentlyContinue }
     $cfCmd = Get-Command cloudflared -ErrorAction SilentlyContinue
     if ($null -ne $cfCmd) {
       $lblInfo.Text = "Iniciando tunel automatico..."
       $tPsi = New-Object System.Diagnostics.ProcessStartInfo
-      $tPsi.FileName = "cmd.exe"
-      $tPsi.Arguments = "/c cloudflared tunnel --url http://localhost:3001 > `"$($script:tunnelLog)`" 2>&1"
+      $tPsi.FileName = "cloudflared"
+      $tPsi.Arguments = "tunnel --url http://localhost:3001 --logfile `"$($script:tunnelLog)`""
       $tPsi.WorkingDirectory = $workDir
       $tPsi.UseShellExecute = $false
       $tPsi.CreateNoWindow = $true
-      $script:tunnelProc = [System.Diagnostics.Process]::Start($tPsi)
+      $tunnelProc = [System.Diagnostics.Process]::Start($tPsi)
+      $tunnelPid = $tunnelProc.Id
       $pollTimer.Start()
     } else {
       $lblInfo.Text = "cloudflared no encontrado (solo red local http://localhost:3001)"
     }
 
-    $lblStatus.Text = "Estado: ENCENDIDO"
-    $lblStatus.ForeColor = [System.Drawing.Color]::DarkGreen
-    $btnStart.Enabled = $false
-    $btnStop.Enabled = $true
+    @{ serverPid = $serverProc.Id; tunnelPid = $tunnelPid } | ConvertTo-Json | Out-File -FilePath $script:pidFile -Encoding utf8
+    Sync-UiState
   }
 })
-
-function Stop-All {
-  $pollTimer.Stop()
-  if ($null -ne $script:serverProc -and -not $script:serverProc.HasExited) {
-    $script:serverProc.Kill()
-    $script:serverProc = $null
-  }
-  if ($null -ne $script:tunnelProc -and -not $script:tunnelProc.HasExited) {
-    taskkill /PID $script:tunnelProc.Id /T /F | Out-Null
-    $script:tunnelProc = $null
-  }
-}
 
 $btnStop.Add_Click({
-  Stop-All
-  $lblStatus.Text = "Estado: APAGADO"
-  $lblStatus.ForeColor = [System.Drawing.Color]::DarkRed
-  $lblInfo.Text = "Auto-conexion: Servidor apagado`nDatos y fotos en: server\data\"
-  $btnStart.Enabled = $true
-  $btnStop.Enabled = $false
+  $pollTimer.Stop()
+  $pids = Get-SavedPids
+  if ($null -ne $pids) {
+    if ($pids.serverPid) { taskkill /PID $pids.serverPid /T /F 2>$null | Out-Null }
+    if ($pids.tunnelPid) { taskkill /PID $pids.tunnelPid /T /F 2>$null | Out-Null }
+  }
+  # Respaldo por si se inicio antes de guardar PID
+  Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -like "*server/index.mjs*" } |
+    ForEach-Object { taskkill /PID $_.ProcessId /T /F 2>$null | Out-Null }
+  Get-Process -Name "cloudflared" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
+  if (Test-Path $script:pidFile) { Remove-Item $script:pidFile -Force -ErrorAction SilentlyContinue }
+  Sync-UiState
 })
 
-$form.Add_FormClosing({
-  Stop-All
-})
-
+Sync-UiState
 [void]$form.ShowDialog()
