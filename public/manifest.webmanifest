@@ -1,8 +1,16 @@
 {
-  "name": "Control de Propaganda Electoral INE",
-  "short_name": "Propaganda INE",
+  "name": "Interface de propaganda",
+  "short_name": "Propaganda",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#faf7f8",
-  "theme_color": "#7c1931"
+  "theme_color": "#7c1931",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
 }

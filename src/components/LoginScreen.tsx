@@ -12,6 +12,7 @@ import {
 import { TYPE_LABELS } from '../legalRules';
 import type { AppSession, PropagandaType, UserAccount } from '../types';
 import { SUPPORT_TECH_NUMBER } from '../usersDb';
+import { InstallBanner } from './InstallBanner';
 
 interface Props {
   campaignName: string;
@@ -223,7 +224,8 @@ export function LoginScreen({ campaignName, users, initialUser = null, onLogin, 
   );
 
   return (
-    <div className="app-shell" style={{ justifyContent: 'center', padding: 16 }}>
+    <div className="app-shell" style={{ justifyContent: 'center', padding: 16, gap: 12 }}>
+      <InstallBanner />
       <div className="card" style={{ padding: 20 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
           <div

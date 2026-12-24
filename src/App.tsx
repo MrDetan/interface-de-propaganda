@@ -10,6 +10,7 @@ import {
 import { AuditAdminTab } from './components/AuditAdminTab';
 import { DamageReportTab } from './components/DamageReportTab';
 import { DashboardTab } from './components/DashboardTab';
+import { InstallBanner } from './components/InstallBanner';
 import { LoginScreen } from './components/LoginScreen';
 import { MapTab } from './components/MapTab';
 import { FadeContent } from './components/MotionPrimitives';
@@ -222,6 +223,7 @@ export function App() {
       </header>
 
       <main className="main-content">
+        {tab !== 'mapa' && <InstallBanner />}
         {toastMsg && (
           <div className="alert-box alert-success" style={{ justifyContent: 'space-between' }}>
             <span>{toastMsg}</span>
