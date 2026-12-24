@@ -1,0 +1,8 @@
+{
+  "name": "Control de Propaganda Electoral INE",
+  "short_name": "Propaganda INE",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f1f5f9",
+  "theme_color": "#1d4ed8"
+}
