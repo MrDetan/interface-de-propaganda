@@ -128,33 +128,28 @@ $btnCopy.Add_Click({
 
 $btnStart.Add_Click({
   if (-not (Test-ServerAlive)) {
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = "node"
-    $psi.Arguments = "server/index.mjs"
-    $psi.WorkingDirectory = $workDir
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $serverProc = [System.Diagnostics.Process]::Start($psi)
+    $nodeRes = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+      CommandLine = "node `"$workDir\server\index.mjs`""
+      CurrentDirectory = $workDir
+    }
+    $serverPid = $nodeRes.ProcessId
 
     $tunnelPid = $null
     if (Test-Path $script:tunnelLog) { Remove-Item $script:tunnelLog -Force -ErrorAction SilentlyContinue }
     $cfCmd = Get-Command cloudflared -ErrorAction SilentlyContinue
     if ($null -ne $cfCmd) {
       $lblInfo.Text = "Iniciando tunel automatico..."
-      $tPsi = New-Object System.Diagnostics.ProcessStartInfo
-      $tPsi.FileName = "cloudflared"
-      $tPsi.Arguments = "tunnel --url http://localhost:3001 --logfile `"$($script:tunnelLog)`""
-      $tPsi.WorkingDirectory = $workDir
-      $tPsi.UseShellExecute = $false
-      $tPsi.CreateNoWindow = $true
-      $tunnelProc = [System.Diagnostics.Process]::Start($tPsi)
-      $tunnelPid = $tunnelProc.Id
+      $cfRes = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+        CommandLine = "`"$($cfCmd.Source)`" tunnel --url http://localhost:3001 --logfile `"$($script:tunnelLog)`""
+        CurrentDirectory = $workDir
+      }
+      $tunnelPid = $cfRes.ProcessId
       $pollTimer.Start()
     } else {
       $lblInfo.Text = "cloudflared no encontrado (solo red local http://localhost:3001)"
     }
 
-    @{ serverPid = $serverProc.Id; tunnelPid = $tunnelPid } | ConvertTo-Json | Out-File -FilePath $script:pidFile -Encoding utf8
+    @{ serverPid = $serverPid; tunnelPid = $tunnelPid } | ConvertTo-Json | Out-File -FilePath $script:pidFile -Encoding utf8
     Sync-UiState
   }
 })
