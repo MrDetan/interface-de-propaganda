@@ -22,9 +22,9 @@ import { SettingsTab } from './components/SettingsTab';
 import { ROLE_LABELS } from './legalRules';
 import { SEED_CONFIG, SEED_PIECES, SEED_SUPPLIERS } from './seedData';
 import { KEYS, idbSet, loadAllData } from './storage';
-import { isSupabaseConfigured } from './supabaseClient';
 import {
   fetchRemotePieces,
+  isServerConfigured,
   syncPendingPieces,
   upsertPieceToCloud,
   upsertUserPresence,
@@ -68,7 +68,7 @@ export function App() {
       setSession(data.session);
       setLoaded(true);
 
-      if (navigator.onLine && isSupabaseConfigured) {
+      if (navigator.onLine && isServerConfigured()) {
         const remote = await fetchRemotePieces();
         if (remote && remote.length > 0) {
           setPieces(remote);
@@ -98,7 +98,7 @@ export function App() {
 
   // Reportar presencia, pantalla actual y última actividad al Administrador
   useEffect(() => {
-    if (!session?.authenticated || !isOnline || !isSupabaseConfigured) return;
+    if (!session?.authenticated || !isOnline || !isServerConfigured()) return;
 
     const sendHeartbeat = () => {
       const lastPiece = pieces.find(
@@ -143,7 +143,7 @@ export function App() {
   };
 
   const handleLogout = () => {
-    if (session?.authenticated && isOnline && isSupabaseConfigured) {
+    if (session?.authenticated && isOnline && isServerConfigured()) {
       void upsertUserPresence({
         username: session.username ?? session.userName,
         fullName: session.userName,
@@ -180,7 +180,7 @@ export function App() {
     setToastMsg(`Registro ${piece.code} enviado correctamente.`);
     setTimeout(() => setToastMsg(''), 4000);
 
-    if (isOnline && isSupabaseConfigured) {
+    if (isOnline && isServerConfigured()) {
       void upsertPieceToCloud(piece).then((synced) => {
         setPieces((curr) => {
           const next = curr.map((p) => (p.id === synced.id ? synced : p));
@@ -196,7 +196,7 @@ export function App() {
     persistPieces(next);
     setSelectedPiece(updated);
 
-    if (isOnline && isSupabaseConfigured) {
+    if (isOnline && isServerConfigured()) {
       void upsertPieceToCloud(updated).then((synced) => {
         setPieces((curr) => {
           const merged = curr.map((p) => (p.id === synced.id ? synced : p));

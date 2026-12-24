@@ -19,8 +19,15 @@ import { LeafletMap } from './components/LeafletMap';
 import { CountUp } from './components/MotionPrimitives';
 import { STATUS_LABELS, TYPE_LABELS, evaluateLegalCompliance } from './legalRules';
 import { SEED_PIECES } from './seedData';
-import { isSupabaseConfigured, supabase } from './supabaseClient';
-import { fetchRemotePieces, fetchRemoteTickets, fetchRemoteUsers } from './syncService';
+import {
+  fetchRemotePieces,
+  fetchRemoteTickets,
+  fetchRemoteUsers,
+  getServerUrl,
+  isServerConfigured,
+  setServerUrl,
+  subscribeToServerEvents,
+} from './syncService';
 import type { PropagandaPiece, SupportTicket, UserPresence } from './types';
 
 type AdminTab = 'resumen' | 'usuarios' | 'datos' | 'alertas';
@@ -42,9 +49,10 @@ export function AdminApp() {
   const [refreshing, setRefreshing] = useState(false);
   const [query, setQuery] = useState('');
   const [selectedPiece, setSelectedPiece] = useState<PropagandaPiece | null>(null);
+  const [serverInput, setServerInput] = useState(() => getServerUrl());
 
   const loadAll = useCallback(async () => {
-    if (!isSupabaseConfigured) return;
+    if (!isServerConfigured()) return;
     setRefreshing(true);
     const [p, u, t] = await Promise.all([
       fetchRemotePieces(),
@@ -60,7 +68,7 @@ export function AdminApp() {
 
   useEffect(() => {
     if (!auth) return;
-    if (isSupabaseConfigured) {
+    if (isServerConfigured()) {
       void Promise.all([
         fetchRemotePieces(),
         fetchRemoteUsers(),
@@ -72,48 +80,26 @@ export function AdminApp() {
         setLastSync(new Date().toLocaleTimeString('es-MX'));
       });
     }
-    if (!isSupabaseConfigured || !supabase) return;
 
-    const channel = supabase
-      .channel('super-admin-realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'propaganda_pieces' }, () => {
-        void fetchRemotePieces().then((p) => {
-          if (p) setPieces(p);
-          setLastSync(new Date().toLocaleTimeString('es-MX'));
-        });
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'user_sessions' }, () => {
-        void fetchRemoteUsers().then((u) => {
-          if (u) setUsers(u);
-          setLastSync(new Date().toLocaleTimeString('es-MX'));
-        });
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'support_tickets' }, () => {
-        void fetchRemoteTickets().then((t) => {
-          if (t) setTickets(t);
-          setLastSync(new Date().toLocaleTimeString('es-MX'));
-        });
-      })
-      .subscribe();
-
-    const timer = setInterval(() => {
-      void Promise.all([
-        fetchRemotePieces(),
-        fetchRemoteUsers(),
-        fetchRemoteTickets(),
-      ]).then(([p, u, t]) => {
-        if (p) setPieces(p);
-        if (u) setUsers(u);
-        if (t) setTickets(t);
+    const unsubscribe = subscribeToServerEvents({
+      onPieces: (p) => {
+        setPieces(p);
         setLastSync(new Date().toLocaleTimeString('es-MX'));
-      });
-    }, 10000);
+      },
+      onUsers: (u) => {
+        setUsers(u);
+        setLastSync(new Date().toLocaleTimeString('es-MX'));
+      },
+      onTickets: (t) => {
+        setTickets(t);
+        setLastSync(new Date().toLocaleTimeString('es-MX'));
+      },
+    });
 
     return () => {
-      clearInterval(timer);
-      void supabase?.removeChannel(channel);
+      unsubscribe();
     };
-  }, [auth, loadAll]);
+  }, [auth]);
 
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -361,16 +347,33 @@ export function AdminApp() {
             padding: '12px 18px',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <strong style={{ fontSize: 16 }}>Centro de Monitoreo en Tiempo Real</strong>
             <span className="badge badge-success">
-              <Radio size={11} /> {isSupabaseConfigured ? 'CONECTADO EN VIVO' : 'SIN NUBE'}
+              <Radio size={11} /> {isServerConfigured() ? 'SERVIDOR PC EN VIVO' : 'SIN SERVIDOR'}
             </span>
             <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
               Última actualización: {lastSync}
             </span>
           </div>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <input
+              className="input"
+              style={{ width: 220, minHeight: 36, fontSize: 12, padding: '4px 10px' }}
+              placeholder="http://localhost:3001"
+              value={serverInput}
+              onChange={(e) => setServerInput(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={() => {
+                setServerUrl(serverInput);
+                void loadAll();
+              }}
+            >
+              Conectar PC
+            </button>
             <button type="button" className="btn btn-outline btn-sm" onClick={handleExportCsv}>
               <Download size={15} /> Exportar CSV
             </button>

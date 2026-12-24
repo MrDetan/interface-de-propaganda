@@ -16,8 +16,7 @@ import {
   TYPE_LABELS,
   evaluateLegalCompliance,
 } from '../legalRules';
-import { isSupabaseConfigured, supabase } from '../supabaseClient';
-import { fetchRemotePieces, fetchRemoteTickets } from '../syncService';
+import { isServerConfigured, fetchRemotePieces, fetchRemoteTickets, subscribeToServerEvents } from '../syncService';
 import type { CampaignConfig, PropagandaPiece, PropagandaType, SupportTicket } from '../types';
 import { LeafletMap } from './LeafletMap';
 import { CountUp } from './MotionPrimitives';
@@ -42,7 +41,7 @@ export function MonitorView({
   const [refreshing, setRefreshing] = useState(false);
 
   const refreshAll = async () => {
-    if (!isSupabaseConfigured) return;
+    if (!isServerConfigured()) return;
     setRefreshing(true);
     const [remotePieces, remoteTickets] = await Promise.all([
       fetchRemotePieces(),
@@ -59,39 +58,20 @@ export function MonitorView({
       if (t) setTickets(t);
     });
 
-    if (!isSupabaseConfigured || !supabase) return;
+    if (!isServerConfigured()) return;
 
-    const channel = supabase
-      .channel('monitor-realtime')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'propaganda_pieces' },
-        () => {
-          void fetchRemotePieces().then((remote) => {
-            if (remote) {
-              onUpdatePieces(remote);
-              setLastSync(new Date().toLocaleTimeString('es-MX'));
-            }
-          });
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'support_tickets' },
-        () => {
-          void fetchRemoteTickets().then((remote) => {
-            if (remote) {
-              setTickets(remote);
-              setLastSync(new Date().toLocaleTimeString('es-MX'));
-            }
-          });
-        }
-      )
-      .subscribe();
+    const unsubscribe = subscribeToServerEvents({
+      onPieces: (remote) => {
+        onUpdatePieces(remote);
+        setLastSync(new Date().toLocaleTimeString('es-MX'));
+      },
+      onTickets: (remote) => {
+        setTickets(remote);
+        setLastSync(new Date().toLocaleTimeString('es-MX'));
+      },
+    });
 
-    return () => {
-      void supabase?.removeChannel(channel);
-    };
+    return () => unsubscribe();
   }, [onUpdatePieces]);
 
   const stats = useMemo(() => {
@@ -185,7 +165,7 @@ export function MonitorView({
               <strong style={{ fontSize: 16 }}>Monitor en Tiempo Real</strong>
               <span className="badge badge-success">
                 <Radio size={11} />
-                {isSupabaseConfigured ? 'EN VIVO' : 'LOCAL'}
+                {isServerConfigured() ? 'EN VIVO' : 'LOCAL'}
               </span>
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
@@ -197,7 +177,7 @@ export function MonitorView({
         <button
           type="button"
           className="btn btn-primary btn-sm"
-          disabled={refreshing || !isSupabaseConfigured}
+          disabled={refreshing || !isServerConfigured()}
           onClick={refreshAll}
         >
           <RefreshCw size={15} />

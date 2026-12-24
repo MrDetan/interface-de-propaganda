@@ -1,84 +1,67 @@
-import { isSupabaseConfigured, supabase } from './supabaseClient';
 import type { PropagandaPiece, SupportTicket, UserPresence } from './types';
 
-function dataUrlToBlob(dataUrl: string): Blob {
-  const [header, base64] = dataUrl.split(',');
-  const mime = header.match(/:(.*?);/)?.[1] ?? 'image/jpeg';
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return new Blob([bytes], { type: mime });
+const SERVER_URL_KEY = 'pc_server_url_v1';
+
+export function getServerUrl(): string {
+  const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(SERVER_URL_KEY) : null;
+  if (saved !== null) return saved.trim().replace(/\/+$/, '');
+  return 'http://localhost:3001';
 }
 
-async function uploadPhotoIfNeeded(
-  pieceId: string,
-  photoId: string,
-  dataUrl: string
-): Promise<string> {
-  if (!supabase || !dataUrl.startsWith('data:image/')) return dataUrl;
-  const path = `${pieceId}/${photoId}.jpg`;
-  const blob = dataUrlToBlob(dataUrl);
-  const { error } = await supabase.storage
-    .from('evidencias')
-    .upload(path, blob, { upsert: true, contentType: blob.type });
-  if (error) return dataUrl;
-  const { data } = supabase.storage.from('evidencias').getPublicUrl(path);
-  return data.publicUrl || dataUrl;
+export function setServerUrl(url: string): void {
+  if (typeof localStorage === 'undefined') return;
+  localStorage.setItem(SERVER_URL_KEY, url.trim().replace(/\/+$/, ''));
 }
 
-/** Sube una pieza (y sus fotos en base64 al bucket) a Supabase */
-export async function upsertPieceToCloud(piece: PropagandaPiece): Promise<PropagandaPiece> {
-  if (!isSupabaseConfigured || !supabase) return piece;
+export function isServerConfigured(): boolean {
+  return Boolean(getServerUrl());
+}
 
-  const uploadedPhotos = await Promise.all(
-    piece.photos.map(async (ph) => ({
-      ...ph,
-      dataUrl: await uploadPhotoIfNeeded(piece.id, ph.id, ph.dataUrl),
-    }))
-  );
-
-  const permitPhotoUrl = piece.permitPhotoUrl
-    ? await uploadPhotoIfNeeded(piece.id, 'permiso', piece.permitPhotoUrl)
-    : undefined;
-
-  const cleanPiece: PropagandaPiece = {
+function hydratePhotos(piece: PropagandaPiece, baseUrl: string): PropagandaPiece {
+  const fix = (url?: string) => (url && url.startsWith('/evidencias/') ? `${baseUrl}${url}` : url);
+  return {
     ...piece,
-    photos: uploadedPhotos,
-    permitPhotoUrl,
-    pendingSync: false,
+    permitPhotoUrl: fix(piece.permitPhotoUrl),
+    photos: piece.photos.map((ph) => ({
+      ...ph,
+      dataUrl: fix(ph.dataUrl) ?? ph.dataUrl,
+    })),
   };
+}
 
-  const { error } = await supabase.from('propaganda_pieces').upsert({
-    id: cleanPiece.id,
-    code: cleanPiece.code,
-    data: cleanPiece,
-    updated_at: cleanPiece.updatedAt,
-  });
-
-  if (error) {
+export async function upsertPieceToCloud(piece: PropagandaPiece): Promise<PropagandaPiece> {
+  const base = getServerUrl();
+  if (!base) return piece;
+  try {
+    const res = await fetch(`${base}/api/pieces`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(piece),
+    });
+    if (!res.ok) return { ...piece, pendingSync: true };
+    const saved = (await res.json()) as PropagandaPiece;
+    return hydratePhotos(saved, base);
+  } catch {
     return { ...piece, pendingSync: true };
   }
-  return cleanPiece;
 }
 
-/** Descarga piezas desde Supabase cuando hay conexión */
 export async function fetchRemotePieces(): Promise<PropagandaPiece[] | null> {
-  if (!isSupabaseConfigured || !supabase) return null;
-  const { data, error } = await supabase
-    .from('propaganda_pieces')
-    .select('data')
-    .order('updated_at', { ascending: false });
-  if (error || !data) return null;
-  return data.map((row) => row.data as PropagandaPiece);
+  const base = getServerUrl();
+  if (!base) return null;
+  try {
+    const res = await fetch(`${base}/api/pieces`);
+    if (!res.ok) return null;
+    const list = (await res.json()) as PropagandaPiece[];
+    return list.map((p) => hydratePhotos(p, base));
+  } catch {
+    return null;
+  }
 }
 
-/** Sincroniza todas las piezas pendientes en cola offline */
 export async function syncPendingPieces(pieces: PropagandaPiece[]): Promise<PropagandaPiece[]> {
-  if (!isSupabaseConfigured || !supabase) {
-    return pieces.map((p) => (p.pendingSync ? { ...p, pendingSync: false } : p));
-  }
+  const base = getServerUrl();
+  if (!base) return pieces.map((p) => (p.pendingSync ? { ...p, pendingSync: false } : p));
   const result: PropagandaPiece[] = [];
   for (const p of pieces) {
     if (p.pendingSync) {
@@ -90,74 +73,89 @@ export async function syncPendingPieces(pieces: PropagandaPiece[]): Promise<Prop
   return result;
 }
 
-/** Envía un ticket de soporte a Supabase si está configurado */
 export async function saveSupportTicketToCloud(ticket: SupportTicket): Promise<void> {
-  if (!isSupabaseConfigured || !supabase) return;
-  await supabase.from('support_tickets').upsert({
-    id: ticket.id,
-    category: ticket.category,
-    description: ticket.description,
-    user_name: ticket.userName,
-    role: ticket.role,
-    status: ticket.status,
-    created_at: ticket.createdAt,
-  });
+  const base = getServerUrl();
+  if (!base) return;
+  try {
+    await fetch(`${base}/api/tickets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(ticket),
+    });
+  } catch {
+    // Se conserva localmente si el servidor PC está apagado
+  }
 }
 
-/** Descarga todos los tickets de soporte desde Supabase */
 export async function fetchRemoteTickets(): Promise<SupportTicket[] | null> {
-  if (!isSupabaseConfigured || !supabase) return null;
-  const { data, error } = await supabase
-    .from('support_tickets')
-    .select('*')
-    .order('created_at', { ascending: false });
-  if (error || !data) return null;
-  return data.map((row) => ({
-    id: String(row.id),
-    category: row.category as SupportTicket['category'],
-    description: String(row.description),
-    createdAt: String(row.created_at),
-    userName: String(row.user_name),
-    role: row.role as SupportTicket['role'],
-    status: 'enviado',
-  }));
+  const base = getServerUrl();
+  if (!base) return null;
+  try {
+    const res = await fetch(`${base}/api/tickets`);
+    if (!res.ok) return null;
+    return (await res.json()) as SupportTicket[];
+  } catch {
+    return null;
+  }
 }
 
-/** Reporta estado, pantalla actual y última ubicación del usuario a Supabase */
 export async function upsertUserPresence(presence: UserPresence): Promise<void> {
-  if (!isSupabaseConfigured || !supabase) return;
-  await supabase.from('user_sessions').upsert({
-    username: presence.username,
-    full_name: presence.fullName,
-    role: presence.role,
-    is_online: presence.isOnline,
-    current_screen: presence.currentScreen,
-    active_materials: presence.activeMaterials,
-    last_lat: presence.lastLat ?? null,
-    last_lng: presence.lastLng ?? null,
-    last_action: presence.lastAction ?? null,
-    updated_at: presence.updatedAt,
-  });
+  const base = getServerUrl();
+  if (!base) return;
+  try {
+    await fetch(`${base}/api/users/presence`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(presence),
+    });
+  } catch {
+    // Ignorar si el servidor está apagado
+  }
 }
 
-/** Descarga la lista de usuarios conectados y su última actividad */
 export async function fetchRemoteUsers(): Promise<UserPresence[] | null> {
-  if (!isSupabaseConfigured || !supabase) return null;
-  const { data, error } = await supabase
-    .from('user_sessions')
-    .select('*')
-    .order('updated_at', { ascending: false });
-  if (error || !data) return null;
-  return data.map((row) => ({
-    username: String(row.username),
-    fullName: String(row.full_name),
-    role: String(row.role),
-    isOnline: Boolean(row.is_online),
-    currentScreen: String(row.current_screen),
-    activeMaterials: Array.isArray(row.active_materials) ? (row.active_materials as string[]) : [],
-    lastLat: typeof row.last_lat === 'number' ? row.last_lat : undefined,
-    lastLng: typeof row.last_lng === 'number' ? row.last_lng : undefined,
-    lastAction: row.last_action ? String(row.last_action) : undefined,
-    updatedAt: String(row.updated_at),
-  }));
+  const base = getServerUrl();
+  if (!base) return null;
+  try {
+    const res = await fetch(`${base}/api/users`);
+    if (!res.ok) return null;
+    return (await res.json()) as UserPresence[];
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeToServerEvents(handlers: {
+  onPieces?: (pieces: PropagandaPiece[]) => void;
+  onUsers?: (users: UserPresence[]) => void;
+  onTickets?: (tickets: SupportTicket[]) => void;
+}): () => void {
+  const base = getServerUrl();
+  if (!base || typeof EventSource === 'undefined') return () => {};
+
+  const es = new EventSource(`${base}/api/events`);
+  es.addEventListener('pieces', (ev) => {
+    try {
+      const list = JSON.parse((ev as MessageEvent).data) as PropagandaPiece[];
+      handlers.onPieces?.(list.map((p) => hydratePhotos(p, base)));
+    } catch {
+      // ignore parse error
+    }
+  });
+  es.addEventListener('users', (ev) => {
+    try {
+      handlers.onUsers?.(JSON.parse((ev as MessageEvent).data) as UserPresence[]);
+    } catch {
+      // ignore
+    }
+  });
+  es.addEventListener('tickets', (ev) => {
+    try {
+      handlers.onTickets?.(JSON.parse((ev as MessageEvent).data) as SupportTicket[]);
+    } catch {
+      // ignore
+    }
+  });
+
+  return () => es.close();
 }

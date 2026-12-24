@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { ROLE_LABELS } from '../legalRules';
 import { KEYS, idbGet, idbSet } from '../storage';
-import { saveSupportTicketToCloud } from '../syncService';
+import { getServerUrl, saveSupportTicketToCloud, setServerUrl } from '../syncService';
 import type { AppSession, SupportTicket, ThemeMode } from '../types';
 import { SUPPORT_TECH_NUMBER } from '../usersDb';
 
@@ -50,6 +50,8 @@ export function SettingsTab({
   const [category, setCategory] = useState<SupportTicket['category']>('error_app');
   const [description, setDescription] = useState('');
   const [ticketMsg, setTicketMsg] = useState('');
+  const [serverUrlInput, setServerUrlInput] = useState(() => getServerUrl());
+  const [serverSavedMsg, setServerSavedMsg] = useState('');
 
   useEffect(() => {
     idbGet<SupportTicket[]>(KEYS.TICKETS).then((saved) => {
@@ -133,6 +135,32 @@ export function SettingsTab({
             <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 10 }}>
               Registros pendientes de sincronizar: <strong>{pendingSyncCount}</strong>
             </div>
+            <div className="field" style={{ marginBottom: 8 }}>
+              <label>Dirección del servidor en PC</label>
+              <input
+                className="input"
+                placeholder="http://localhost:3001 o https://..."
+                value={serverUrlInput}
+                onChange={(e) => setServerUrlInput(e.target.value)}
+              />
+            </div>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm btn-block"
+              style={{ marginBottom: 8 }}
+              onClick={() => {
+                setServerUrl(serverUrlInput);
+                setServerSavedMsg('Dirección de servidor guardada.');
+                setTimeout(() => setServerSavedMsg(''), 3000);
+              }}
+            >
+              Guardar dirección del servidor
+            </button>
+            {serverSavedMsg && (
+              <div style={{ fontSize: 12, color: 'var(--success)', marginBottom: 8 }}>
+                {serverSavedMsg}
+              </div>
+            )}
             {isOnline && pendingSyncCount > 0 && (
               <button className="btn btn-primary btn-block" onClick={onSyncPending}>
                 <RefreshCw size={16} />
