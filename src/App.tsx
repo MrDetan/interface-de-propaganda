@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   FileSpreadsheet,
@@ -13,6 +13,7 @@ import { DashboardTab } from './components/DashboardTab';
 import { InstallBanner } from './components/InstallBanner';
 import { LoginScreen } from './components/LoginScreen';
 import { MapTab } from './components/MapTab';
+import { MonitorView } from './components/MonitorView';
 import { FadeContent } from './components/MotionPrimitives';
 import { PieceDetailModal } from './components/PieceDetailModal';
 import { PieceFormTab } from './components/PieceFormTab';
@@ -42,6 +43,7 @@ export function App() {
   const [prevTab, setPrevTab] = useState<TabKey>('inicio');
   const [onlyAlertsFilter, setOnlyAlertsFilter] = useState(false);
   const [selectedPiece, setSelectedPiece] = useState<PropagandaPiece | null>(null);
+  const [monitorMode, setMonitorMode] = useState<boolean>(() => window.location.hash === '#monitor');
   const [toastMsg, setToastMsg] = useState('');
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
   const [theme, setTheme] = useState<ThemeMode>(() => {
@@ -96,10 +98,10 @@ export function App() {
     }
   };
 
-  const persistPieces = (next: PropagandaPiece[]) => {
+  const persistPieces = useCallback((next: PropagandaPiece[]) => {
     setPieces(next);
     void idbSet(KEYS.PIECES, next);
-  };
+  }, []);
 
   const handleLogin = (newSession: AppSession) => {
     setSession(newSession);
@@ -211,6 +213,39 @@ export function App() {
   const isBrigadista = session.role === 'brigadista';
   const pendingSyncCount = pieces.filter((p) => p.pendingSync).length;
 
+  const openMonitor = () => {
+    window.location.hash = '#monitor';
+    setMonitorMode(true);
+  };
+
+  const exitMonitor = () => {
+    window.location.hash = '';
+    setMonitorMode(false);
+  };
+
+  if (monitorMode && !isBrigadista) {
+    return (
+      <>
+        <MonitorView
+          pieces={pieces}
+          config={config}
+          onUpdatePieces={persistPieces}
+          onSelectPiece={(p) => setSelectedPiece(p)}
+          onExitMonitor={exitMonitor}
+        />
+        {selectedPiece && (
+          <PieceDetailModal
+            piece={selectedPiece}
+            session={session}
+            isOnline={isOnline}
+            onClose={() => setSelectedPiece(null)}
+            onUpdatePiece={handleUpdatePiece}
+          />
+        )}
+      </>
+    );
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar no-print">
@@ -245,6 +280,7 @@ export function App() {
                 navigateTo('piezas');
               }}
               onGoToDamage={() => navigateTo('danos')}
+              onOpenMonitor={openMonitor}
               onSyncPending={handleSyncPending}
               onFinishWork={handleFinishWork}
             />

@@ -103,3 +103,22 @@ export async function saveSupportTicketToCloud(ticket: SupportTicket): Promise<v
     created_at: ticket.createdAt,
   });
 }
+
+/** Descarga todos los tickets de soporte desde Supabase */
+export async function fetchRemoteTickets(): Promise<SupportTicket[] | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  const { data, error } = await supabase
+    .from('support_tickets')
+    .select('*')
+    .order('created_at', { ascending: false });
+  if (error || !data) return null;
+  return data.map((row) => ({
+    id: String(row.id),
+    category: row.category as SupportTicket['category'],
+    description: String(row.description),
+    createdAt: String(row.created_at),
+    userName: String(row.user_name),
+    role: row.role as SupportTicket['role'],
+    status: 'enviado',
+  }));
+}

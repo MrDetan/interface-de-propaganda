@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   CalendarClock,
+  Monitor,
   Package,
   PlusCircle,
   ShieldAlert,
@@ -20,6 +21,7 @@ interface Props {
   onGoToNew: () => void;
   onGoToAlerts: () => void;
   onGoToDamage?: () => void;
+  onOpenMonitor?: () => void;
   onSyncPending: () => void;
   onFinishWork: () => void;
 }
@@ -35,6 +37,7 @@ export function DashboardTab({
   onGoToNew,
   onGoToAlerts,
   onGoToDamage,
+  onOpenMonitor,
   onSyncPending,
   onFinishWork,
 }: Props) {
@@ -246,6 +249,12 @@ export function DashboardTab({
           <PlusCircle size={18} />
           Registrar nueva pieza en campo
         </button>
+        {!isBrigadista && onOpenMonitor && (
+          <button className="btn btn-outline btn-block" onClick={onOpenMonitor}>
+            <Monitor size={18} color="var(--primary)" />
+            Abrir Monitor en Tiempo Real
+          </button>
+        )}
         {isBrigadista && onGoToDamage && (
           <button className="btn btn-outline btn-block" onClick={onGoToDamage}>
             <ShieldAlert size={18} color="var(--warning)" />
