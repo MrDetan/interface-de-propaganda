@@ -1,10 +1,11 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import { STATUS_LABELS, TYPE_LABELS } from '../legalRules';
-import type { PieceStatus, PropagandaPiece } from '../types';
+import type { PieceStatus, PropagandaPiece, UserPresence } from '../types';
 
 interface Props {
   pieces: PropagandaPiece[];
+  liveUsers?: UserPresence[];
   selectedId?: string;
   height?: number | string;
   onSelectPiece: (piece: PropagandaPiece) => void;
@@ -25,7 +26,7 @@ function pinColor(status: PieceStatus): string {
   }
 }
 
-export function LeafletMap({ pieces, selectedId, height = 340, onSelectPiece }: Props) {
+export function LeafletMap({ pieces, liveUsers = [], selectedId, height = 340, onSelectPiece }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerRef = useRef<L.LayerGroup | null>(null);
@@ -62,8 +63,6 @@ export function LeafletMap({ pieces, selectedId, height = 340, onSelectPiece }: 
 
     layer.clearLayers();
 
-    if (pieces.length === 0) return;
-
     const bounds: L.LatLngTuple[] = [];
 
     pieces.forEach((p) => {
@@ -89,12 +88,30 @@ export function LeafletMap({ pieces, selectedId, height = 340, onSelectPiece }: 
       bounds.push([p.lat, p.lng]);
     });
 
+    // Pines de brigadistas/usuarios en campo
+    liveUsers.forEach((u) => {
+      if (typeof u.lastLat !== 'number' || typeof u.lastLng !== 'number') return;
+      const userMarker = L.circleMarker([u.lastLat, u.lastLng], {
+        radius: 10,
+        color: '#ffffff',
+        weight: 3,
+        fillColor: u.isOnline ? '#7c3aed' : '#94a3b8',
+        fillOpacity: 0.95,
+      });
+      userMarker.bindTooltip(
+        `${u.fullName} (${u.isOnline ? 'En línea' : 'Offline'} · ${u.currentScreen})`,
+        { direction: 'top' }
+      );
+      userMarker.addTo(layer);
+      bounds.push([u.lastLat, u.lastLng]);
+    });
+
     if (bounds.length === 1) {
       map.setView(bounds[0], 15);
     } else if (bounds.length > 1 && !selectedId) {
       map.fitBounds(bounds, { padding: [28, 28], maxZoom: 15 });
     }
-  }, [pieces, selectedId, onSelectPiece]);
+  }, [pieces, liveUsers, selectedId, onSelectPiece]);
 
   return (
     <div

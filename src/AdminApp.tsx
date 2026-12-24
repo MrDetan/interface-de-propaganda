@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Archive,
   Database,
   Download,
   Lock,
@@ -12,6 +13,8 @@ import {
   Search,
   ShieldCheck,
   Ticket,
+  Trash2,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -20,14 +23,19 @@ import { CountUp } from './components/MotionPrimitives';
 import { STATUS_LABELS, TYPE_LABELS, evaluateLegalCompliance } from './legalRules';
 import { SEED_PIECES } from './seedData';
 import {
+  deleteRemoteAccount,
+  fetchRemoteAccounts,
   fetchRemotePieces,
   fetchRemoteTickets,
   fetchRemoteUsers,
   isServerConfigured,
   resolveActiveServerUrl,
+  saveRemoteAccount,
   subscribeToServerEvents,
+  triggerRemoteBackup,
 } from './syncService';
-import type { PropagandaPiece, SupportTicket, UserPresence } from './types';
+import type { PropagandaPiece, SupportTicket, UserAccount, UserPresence, UserRole } from './types';
+import { SEED_USERS } from './usersDb';
 
 type AdminTab = 'resumen' | 'usuarios' | 'datos' | 'alertas';
 
@@ -43,24 +51,34 @@ export function AdminApp() {
   const [tab, setTab] = useState<AdminTab>('resumen');
   const [pieces, setPieces] = useState<PropagandaPiece[]>(SEED_PIECES);
   const [users, setUsers] = useState<UserPresence[]>([]);
+  const [accounts, setAccounts] = useState<UserAccount[]>(SEED_USERS);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [lastSync, setLastSync] = useState('Al día');
   const [refreshing, setRefreshing] = useState(false);
+  const [backupMsg, setBackupMsg] = useState('');
   const [query, setQuery] = useState('');
   const [selectedPiece, setSelectedPiece] = useState<PropagandaPiece | null>(null);
+
+  // Formulario de nueva cuenta
+  const [newUsername, setNewUsername] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [newFullName, setNewFullName] = useState('');
+  const [newRole, setNewRole] = useState<UserRole>('brigadista');
 
   const loadAll = useCallback(async () => {
     if (!isServerConfigured()) return;
     setRefreshing(true);
     await resolveActiveServerUrl();
-    const [p, u, t] = await Promise.all([
+    const [p, u, t, acc] = await Promise.all([
       fetchRemotePieces(),
       fetchRemoteUsers(),
       fetchRemoteTickets(),
+      fetchRemoteAccounts(),
     ]);
     if (p) setPieces(p);
     if (u) setUsers(u);
     if (t) setTickets(t);
+    if (acc) setAccounts(acc);
     setLastSync(new Date().toLocaleTimeString('es-MX'));
     setRefreshing(false);
   }, []);
@@ -76,10 +94,12 @@ export function AdminApp() {
         fetchRemotePieces(),
         fetchRemoteUsers(),
         fetchRemoteTickets(),
-      ]).then(([p, u, t]) => {
+        fetchRemoteAccounts(),
+      ]).then(([p, u, t, acc]) => {
         if (p) setPieces(p);
         if (u) setUsers(u);
         if (t) setTickets(t);
+        if (acc) setAccounts(acc);
         setLastSync(new Date().toLocaleTimeString('es-MX'));
       });
     };
@@ -99,6 +119,10 @@ export function AdminApp() {
           setTickets(t);
           setLastSync(new Date().toLocaleTimeString('es-MX'));
         },
+        onAccounts: (acc) => {
+          setAccounts(acc);
+          setLastSync(new Date().toLocaleTimeString('es-MX'));
+        },
       });
       timer = setInterval(pullAll, 5000);
     });
@@ -108,6 +132,35 @@ export function AdminApp() {
       unsubscribe();
     };
   }, [auth]);
+
+  const handleSaveAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newUsername.trim() || !newPassword.trim() || !newFullName.trim()) return;
+    const saved = await saveRemoteAccount({
+      username: newUsername.trim().toLowerCase(),
+      password: newPassword.trim(),
+      fullName: newFullName.trim(),
+      role: newRole,
+    });
+    if (saved) {
+      setNewUsername('');
+      setNewPassword('');
+      setNewFullName('');
+      void loadAll();
+    }
+  };
+
+  const handleDeleteAccount = async (id: string) => {
+    await deleteRemoteAccount(id);
+    void loadAll();
+  };
+
+  const handleBackupNow = async () => {
+    setBackupMsg('Generando ZIP...');
+    const r = await triggerRemoteBackup();
+    setBackupMsg(r.ok ? 'Respaldo ZIP guardado en Propuestas' : `Error: ${r.error}`);
+    setTimeout(() => setBackupMsg(''), 4000);
+  };
 
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -365,6 +418,9 @@ export function AdminApp() {
             </span>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => void handleBackupNow()}>
+              <Archive size={15} /> {backupMsg || 'Respaldo ZIP'}
+            </button>
             <button type="button" className="btn btn-outline btn-sm" onClick={handleExportCsv}>
               <Download size={15} /> Exportar CSV
             </button>
@@ -416,9 +472,13 @@ export function AdminApp() {
                   <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <MapPin size={17} color="var(--primary)" /> Mapa Global en Vivo
                   </span>
+                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                    ● Morado: Brigadista activo
+                  </span>
                 </div>
                 <LeafletMap
                   pieces={pieces}
+                  liveUsers={users}
                   height={400}
                   onSelectPiece={(p) => setSelectedPiece(p)}
                 />
@@ -464,63 +524,154 @@ export function AdminApp() {
         )}
 
         {tab === 'usuarios' && (
-          <div className="card" style={{ overflowX: 'auto' }}>
-            <div className="card-title">Usuarios Conectados y Última Ubicación ({users.length})</div>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-              <thead>
-                <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--border)' }}>
-                  <th style={{ padding: 10 }}>Estado</th>
-                  <th style={{ padding: 10 }}>Usuario</th>
-                  <th style={{ padding: 10 }}>Rol</th>
-                  <th style={{ padding: 10 }}>Qué está haciendo</th>
-                  <th style={{ padding: 10 }}>Materiales</th>
-                  <th style={{ padding: 10 }}>Última ubicación GPS</th>
-                  <th style={{ padding: 10 }}>Último reporte</th>
-                </tr>
-              </thead>
-              <tbody>
-                {users.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} style={{ padding: 16, color: 'var(--text-muted)' }}>
-                      Ningún usuario ha iniciado sesión con conexión a Supabase todavía.
-                    </td>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className="card" style={{ overflowX: 'auto' }}>
+              <div className="card-title">Usuarios Conectados y Última Ubicación ({users.length})</div>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+                <thead>
+                  <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--border)' }}>
+                    <th style={{ padding: 10 }}>Estado</th>
+                    <th style={{ padding: 10 }}>Usuario</th>
+                    <th style={{ padding: 10 }}>Rol</th>
+                    <th style={{ padding: 10 }}>Qué está haciendo</th>
+                    <th style={{ padding: 10 }}>Materiales</th>
+                    <th style={{ padding: 10 }}>Última ubicación GPS</th>
+                    <th style={{ padding: 10 }}>Último reporte</th>
                   </tr>
-                ) : (
-                  users.map((u) => (
-                    <tr key={u.username} style={{ borderBottom: '1px solid var(--border)' }}>
-                      <td style={{ padding: 10 }}>
-                        <span className={`badge ${u.isOnline ? 'badge-success' : 'badge-neutral'}`}>
-                          {u.isOnline ? 'En línea' : 'Offline'}
-                        </span>
-                      </td>
-                      <td style={{ padding: 10 }}>
-                        <strong>{u.fullName}</strong> ({u.username})
-                      </td>
-                      <td style={{ padding: 10 }}>{u.role}</td>
-                      <td style={{ padding: 10 }}>
-                        <div>
-                          Pestaña: <strong>{u.currentScreen}</strong>
-                        </div>
-                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                          {u.lastAction || 'Sin acción reciente'}
-                        </div>
-                      </td>
-                      <td style={{ padding: 10 }}>
-                        {u.activeMaterials.length > 0 ? u.activeMaterials.join(', ') : '—'}
-                      </td>
-                      <td style={{ padding: 10 }}>
-                        {u.lastLat && u.lastLng
-                          ? `${u.lastLat.toFixed(5)}, ${u.lastLng.toFixed(5)}`
-                          : 'Sin GPS aún'}
-                      </td>
-                      <td style={{ padding: 10, fontSize: 12, color: 'var(--text-muted)' }}>
-                        {new Date(u.updatedAt).toLocaleString('es-MX')}
+                </thead>
+                <tbody>
+                  {users.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} style={{ padding: 16, color: 'var(--text-muted)' }}>
+                        Ningún usuario ha iniciado sesión todavía.
                       </td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+                  ) : (
+                    users.map((u) => (
+                      <tr key={u.username} style={{ borderBottom: '1px solid var(--border)' }}>
+                        <td style={{ padding: 10 }}>
+                          <span className={`badge ${u.isOnline ? 'badge-success' : 'badge-neutral'}`}>
+                            {u.isOnline ? 'En línea' : 'Offline'}
+                          </span>
+                        </td>
+                        <td style={{ padding: 10 }}>
+                          <strong>{u.fullName}</strong> ({u.username})
+                        </td>
+                        <td style={{ padding: 10 }}>{u.role}</td>
+                        <td style={{ padding: 10 }}>
+                          <div>
+                            Pestaña: <strong>{u.currentScreen}</strong>
+                          </div>
+                          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                            {u.lastAction || 'Sin acción reciente'}
+                          </div>
+                        </td>
+                        <td style={{ padding: 10 }}>
+                          {u.activeMaterials.length > 0 ? u.activeMaterials.join(', ') : '—'}
+                        </td>
+                        <td style={{ padding: 10 }}>
+                          {u.lastLat && u.lastLng
+                            ? `${u.lastLat.toFixed(5)}, ${u.lastLng.toFixed(5)}`
+                            : 'Sin GPS aún'}
+                        </td>
+                        <td style={{ padding: 10, fontSize: 12, color: 'var(--text-muted)' }}>
+                          {new Date(u.updatedAt).toLocaleString('es-MX')}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.2fr', gap: 14 }}>
+              <form className="card" onSubmit={(e) => void handleSaveAccount(e)}>
+                <div className="card-title">
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <UserPlus size={17} color="var(--primary)" /> Alta / Editar Cuenta
+                  </span>
+                </div>
+                <div className="field">
+                  <label>Nombre completo</label>
+                  <input
+                    className="input"
+                    placeholder="Ej. Juan Pérez"
+                    value={newFullName}
+                    onChange={(e) => setNewFullName(e.target.value)}
+                  />
+                </div>
+                <div className="grid-2">
+                  <div className="field">
+                    <label>Usuario</label>
+                    <input
+                      className="input"
+                      placeholder="Ej. brigadista2"
+                      value={newUsername}
+                      onChange={(e) => setNewUsername(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Contraseña</label>
+                    <input
+                      className="input"
+                      placeholder="Contraseña"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="field">
+                  <label>Rol</label>
+                  <select
+                    className="select"
+                    value={newRole}
+                    onChange={(e) => setNewRole(e.target.value as UserRole)}
+                  >
+                    <option value="brigadista">Brigadista</option>
+                    <option value="coordinacion">Coordinación</option>
+                  </select>
+                </div>
+                <button type="submit" className="btn btn-primary btn-block">
+                  Guardar cuenta
+                </button>
+              </form>
+
+              <div className="card">
+                <div className="card-title">Cuentas Activas ({accounts.length})</div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {accounts.map((acc) => (
+                    <div
+                      key={acc.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '10px 12px',
+                        borderRadius: 8,
+                        background: 'var(--surface-muted)',
+                        fontSize: 13,
+                      }}
+                    >
+                      <div>
+                        <strong>{acc.fullName}</strong>
+                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                          Usuario: <strong>{acc.username}</strong> · Clave: {acc.password} · Rol:{' '}
+                          {acc.role}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={() => void handleDeleteAccount(acc.id)}
+                        aria-label="Eliminar cuenta"
+                      >
+                        <Trash2 size={14} color="var(--danger)" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
           </div>
         )}
 

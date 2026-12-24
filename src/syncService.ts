@@ -1,4 +1,4 @@
-import type { PropagandaPiece, SupportTicket, UserPresence } from './types';
+import type { PropagandaPiece, SupportTicket, UserAccount, UserPresence } from './types';
 
 const SERVER_URL_KEY = 'pc_server_url_v1';
 const DISCOVERY_GIST_URL =
@@ -156,21 +156,45 @@ export async function upsertUserPresence(presence: UserPresence): Promise<void> 
 }
 
 export async function fetchRemoteUsers(): Promise<UserPresence[] | null> {
-  const base = getServerUrl();
-  if (!base) return null;
-  try {
-    const res = await fetch(`${base}/api/users`);
-    if (!res.ok) return null;
-    return (await res.json()) as UserPresence[];
-  } catch {
-    return null;
-  }
+  const out = await fetchWithAutoDiscovery('/api/users');
+  if (!out) return null;
+  return (await out.res.json()) as UserPresence[];
+}
+
+export async function fetchRemoteAccounts(): Promise<UserAccount[] | null> {
+  const out = await fetchWithAutoDiscovery('/api/accounts');
+  if (!out) return null;
+  return (await out.res.json()) as UserAccount[];
+}
+
+export async function saveRemoteAccount(account: Omit<UserAccount, 'id'> & { id?: string }): Promise<UserAccount | null> {
+  const out = await fetchWithAutoDiscovery('/api/accounts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(account),
+  });
+  if (!out) return null;
+  return (await out.res.json()) as UserAccount;
+}
+
+export async function deleteRemoteAccount(id: string): Promise<boolean> {
+  const out = await fetchWithAutoDiscovery(`/api/accounts/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  return Boolean(out);
+}
+
+export async function triggerRemoteBackup(): Promise<{ ok: boolean; file?: string; error?: string }> {
+  const out = await fetchWithAutoDiscovery('/api/backup', { method: 'POST' });
+  if (!out) return { ok: false, error: 'Servidor sin conexión' };
+  return (await out.res.json()) as { ok: boolean; file?: string; error?: string };
 }
 
 export function subscribeToServerEvents(handlers: {
   onPieces?: (pieces: PropagandaPiece[]) => void;
   onUsers?: (users: UserPresence[]) => void;
   onTickets?: (tickets: SupportTicket[]) => void;
+  onAccounts?: (accounts: UserAccount[]) => void;
 }): () => void {
   const base = getServerUrl();
   if (!base || typeof EventSource === 'undefined') return () => {};
@@ -194,6 +218,13 @@ export function subscribeToServerEvents(handlers: {
   es.addEventListener('tickets', (ev) => {
     try {
       handlers.onTickets?.(JSON.parse((ev as MessageEvent).data) as SupportTicket[]);
+    } catch {
+      // ignore
+    }
+  });
+  es.addEventListener('accounts', (ev) => {
+    try {
+      handlers.onAccounts?.(JSON.parse((ev as MessageEvent).data) as UserAccount[]);
     } catch {
       // ignore
     }

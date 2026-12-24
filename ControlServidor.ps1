@@ -1,4 +1,4 @@
-Add-Type -AssemblyName System.Windows.Forms
+﻿Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
 $script:pidFile = Join-Path $env:TEMP "propaganda_server_pids.json"
@@ -29,7 +29,7 @@ function Test-ServerAlive {
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "Servidor Local · Interface de Propaganda"
-$form.Size = New-Object System.Drawing.Size(430, 300)
+$form.Size = New-Object System.Drawing.Size(430, 345)
 $form.StartPosition = "CenterScreen"
 $form.FormBorderStyle = "FixedDialog"
 $form.MaximizeBox = $false
@@ -88,17 +88,40 @@ $btnStop.Location = New-Object System.Drawing.Point(216, 175)
 $btnStop.Size = New-Object System.Drawing.Size(182, 50)
 $form.Controls.Add($btnStop)
 
+$btnBackup = New-Object System.Windows.Forms.Button
+$btnBackup.Text = "CREAR RESPALDO ZIP AHORA (Auto 9:00 PM)"
+$btnBackup.BackColor = [System.Drawing.Color]::FromArgb(124, 25, 49)
+$btnBackup.ForeColor = [System.Drawing.Color]::White
+$btnBackup.FlatStyle = "Flat"
+$btnBackup.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
+$btnBackup.Location = New-Object System.Drawing.Point(20, 238)
+$btnBackup.Size = New-Object System.Drawing.Size(378, 40)
+$form.Controls.Add($btnBackup)
+
+$btnBackup.Add_Click({
+  try {
+    $r = Invoke-RestMethod -Uri "http://localhost:3001/api/backup" -Method Post -TimeoutSec 15
+    if ($r.ok) {
+      [System.Windows.Forms.MessageBox]::Show("Respaldo guardado en:`n$($r.file)", "Respaldo listo")
+    } else {
+      [System.Windows.Forms.MessageBox]::Show("Error al respaldar: $($r.error)", "Error")
+    }
+  } catch {
+    [System.Windows.Forms.MessageBox]::Show("Enciende el servidor primero para crear el respaldo.", "Aviso")
+  }
+})
+
 function Sync-UiState {
   if (Test-ServerAlive) {
     $lblStatus.Text = "Estado: ENCENDIDO"
     $lblStatus.ForeColor = [System.Drawing.Color]::DarkGreen
-    $lblInfo.Text = "Servidor corriendo en segundo plano (puedes cerrar esta ventana)`nDatos y fotos en: server\data\"
+    $lblInfo.Text = "DB: Propuestas\BaseDatos_Propaganda`nRespaldo auto 9:00 PM: Propuestas\Respaldos_Propaganda"
     $btnStart.Enabled = $false
     $btnStop.Enabled = $true
   } else {
     $lblStatus.Text = "Estado: APAGADO"
     $lblStatus.ForeColor = [System.Drawing.Color]::DarkRed
-    $lblInfo.Text = "Auto-conexion: Esperando encendido...`nDatos y fotos en: server\data\"
+    $lblInfo.Text = "DB: Propuestas\BaseDatos_Propaganda`nRespaldo auto 9:00 PM: Propuestas\Respaldos_Propaganda"
     $btnStart.Enabled = $true
     $btnStop.Enabled = $false
   }

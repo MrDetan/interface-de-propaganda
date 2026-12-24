@@ -23,6 +23,7 @@ import { ROLE_LABELS } from './legalRules';
 import { SEED_CONFIG, SEED_PIECES, SEED_SUPPLIERS } from './seedData';
 import { KEYS, idbSet, loadAllData } from './storage';
 import {
+  fetchRemoteAccounts,
   fetchRemotePieces,
   getServerUrl,
   isServerConfigured,
@@ -37,6 +38,7 @@ import type {
   CampaignConfig,
   PropagandaPiece,
   ThemeMode,
+  UserAccount,
 } from './types';
 import { SEED_USERS } from './usersDb';
 
@@ -45,6 +47,7 @@ type TabKey = 'inicio' | 'piezas' | 'mapa' | 'registrar' | 'danos' | 'fiscalizac
 export function App() {
   const [loaded, setLoaded] = useState(false);
   const [pieces, setPieces] = useState<PropagandaPiece[]>([]);
+  const [accounts, setAccounts] = useState<UserAccount[]>(SEED_USERS);
   const [config, setConfig] = useState<CampaignConfig>(SEED_CONFIG);
   const [session, setSession] = useState<AppSession | null>(null);
   const [tab, setTab] = useState<TabKey>('inicio');
@@ -75,10 +78,16 @@ export function App() {
       if (navigator.onLine && isServerConfigured()) {
         await resolveActiveServerUrl();
         setServerReady(true);
-        const remote = await fetchRemotePieces();
+        const [remote, remoteAccounts] = await Promise.all([
+          fetchRemotePieces(),
+          fetchRemoteAccounts(),
+        ]);
         if (remote && remote.length > 0) {
           setPieces(remote);
           void idbSet(KEYS.PIECES, remote);
+        }
+        if (remoteAccounts && remoteAccounts.length > 0) {
+          setAccounts(remoteAccounts);
         }
       } else {
         setServerReady(true);
@@ -87,7 +96,22 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const onOnline = () => setIsOnline(true);
+    const onOnline = () => {
+      setIsOnline(true);
+      void resolveActiveServerUrl().then(() => {
+        setPieces((curr) => {
+          const hasPending = curr.some((p) => p.pendingSync);
+          if (!hasPending) return curr;
+          void syncPendingPieces(curr).then((synced) => {
+            setPieces(synced);
+            void idbSet(KEYS.PIECES, synced);
+            setToastMsg('Señal recuperada: registros sincronizados automáticamente.');
+            setTimeout(() => setToastMsg(''), 4000);
+          });
+          return curr;
+        });
+      });
+    };
     const onOffline = () => setIsOnline(false);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
@@ -273,7 +297,7 @@ export function App() {
 
   if (!session?.authenticated || needsBrigadistaMaterial) {
     const activeUserAccount = needsBrigadistaMaterial
-      ? SEED_USERS.find((u) => u.username === session.username) ?? {
+      ? accounts.find((u) => u.username === session.username) ?? {
           id: 'active',
           username: session.username ?? 'brigadista',
           password: '',
@@ -285,7 +309,7 @@ export function App() {
     return (
       <LoginScreen
         campaignName={config.campaignName}
-        users={SEED_USERS}
+        users={accounts}
         initialUser={activeUserAccount}
         onLogin={handleLogin}
         onFullLogout={handleLogout}
