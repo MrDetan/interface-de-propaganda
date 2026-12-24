@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   FileSpreadsheet,
@@ -63,6 +63,7 @@ export function App() {
   const [reloginPass, setReloginPass] = useState('');
   const [reloginErr, setReloginErr] = useState('');
   const [reloginBusy, setReloginBusy] = useState(false);
+  const liveCoordsRef = useRef<{ lat: number; lng: number } | null>(null);
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem('app_theme_v1');
     return saved === 'dark' ? 'dark' : 'light';
@@ -155,6 +156,8 @@ export function App() {
       const lastPiece = pieces.find(
         (p) => p.history[0]?.actorName === session.userName || p.createdByRole === session.role
       );
+      const lat = liveCoordsRef.current?.lat ?? lastPiece?.lat;
+      const lng = liveCoordsRef.current?.lng ?? lastPiece?.lng;
       void upsertUserPresence({
         username: session.username ?? session.userName,
         fullName: session.userName,
@@ -162,12 +165,27 @@ export function App() {
         isOnline: true,
         currentScreen: monitorMode ? 'monitor' : tab,
         activeMaterials: session.activeMaterials ?? [],
-        lastLat: lastPiece?.lat,
-        lastLng: lastPiece?.lng,
+        lastLat: lat,
+        lastLng: lng,
         lastAction: lastPiece?.history[0]?.action ?? 'En sesión activa',
         updatedAt: new Date().toISOString(),
       });
     };
+
+    let watchId: number | null = null;
+    if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          const hadCoords = Boolean(liveCoordsRef.current);
+          liveCoordsRef.current = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+          if (!hadCoords) sendHeartbeat();
+        },
+        () => {
+          // Si el usuario niega GPS, se usa la última pieza como respaldo
+        },
+        { enableHighAccuracy: true, maximumAge: 15000, timeout: 10000 }
+      );
+    }
 
     const handlePageHide = () => {
       const base = getServerUrl();
@@ -194,6 +212,9 @@ export function App() {
     window.addEventListener('pagehide', handlePageHide);
     return () => {
       clearInterval(timer);
+      if (watchId !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+        navigator.geolocation.clearWatch(watchId);
+      }
       window.removeEventListener('pagehide', handlePageHide);
     };
   }, [serverReady, session, tab, monitorMode, isOnline, pieces]);

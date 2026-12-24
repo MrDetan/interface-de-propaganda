@@ -16,8 +16,14 @@ import {
   TYPE_LABELS,
   evaluateLegalCompliance,
 } from '../legalRules';
-import { isServerConfigured, fetchRemotePieces, fetchRemoteTickets, subscribeToServerEvents } from '../syncService';
-import type { CampaignConfig, PropagandaPiece, PropagandaType, SupportTicket } from '../types';
+import {
+  isServerConfigured,
+  fetchRemotePieces,
+  fetchRemoteTickets,
+  fetchRemoteUsers,
+  subscribeToServerEvents,
+} from '../syncService';
+import type { CampaignConfig, PropagandaPiece, PropagandaType, SupportTicket, UserPresence } from '../types';
 import { LeafletMap } from './LeafletMap';
 import { CountUp } from './MotionPrimitives';
 
@@ -37,18 +43,21 @@ export function MonitorView({
   onExitMonitor,
 }: Props) {
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [users, setUsers] = useState<UserPresence[]>([]);
   const [lastSync, setLastSync] = useState<string>('Al día');
   const [refreshing, setRefreshing] = useState(false);
 
   const refreshAll = async () => {
     if (!isServerConfigured()) return;
     setRefreshing(true);
-    const [remotePieces, remoteTickets] = await Promise.all([
+    const [remotePieces, remoteTickets, remoteUsers] = await Promise.all([
       fetchRemotePieces(),
       fetchRemoteTickets(),
+      fetchRemoteUsers('app'),
     ]);
     if (remotePieces) onUpdatePieces(remotePieces);
     if (remoteTickets) setTickets(remoteTickets);
+    if (remoteUsers) setUsers(remoteUsers);
     setLastSync(new Date().toLocaleTimeString('es-MX'));
     setRefreshing(false);
   };
@@ -56,6 +65,9 @@ export function MonitorView({
   useEffect(() => {
     void fetchRemoteTickets().then((t) => {
       if (t) setTickets(t);
+    });
+    void fetchRemoteUsers('app').then((u) => {
+      if (u) setUsers(u);
     });
 
     if (!isServerConfigured()) return;
@@ -67,6 +79,10 @@ export function MonitorView({
       },
       onTickets: (remote) => {
         setTickets(remote);
+        setLastSync(new Date().toLocaleTimeString('es-MX'));
+      },
+      onUsers: (remote) => {
+        setUsers(remote);
         setLastSync(new Date().toLocaleTimeString('es-MX'));
       },
     });
@@ -254,7 +270,7 @@ export function MonitorView({
               Mapa en Vivo ({pieces.length} puntos)
             </span>
           </div>
-          <LeafletMap pieces={pieces} height={360} onSelectPiece={onSelectPiece} />
+          <LeafletMap pieces={pieces} liveUsers={users} height={360} onSelectPiece={onSelectPiece} />
         </div>
 
         <div className="card" style={{ padding: 14, maxHeight: 430, overflowY: 'auto' }}>
