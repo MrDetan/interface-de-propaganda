@@ -14,8 +14,10 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Smartphone,
   Ticket,
   Trash2,
+  Unlink,
   UserPlus,
   Users,
   X,
@@ -41,6 +43,7 @@ import {
   saveRemoteConfig,
   subscribeToServerEvents,
   triggerRemoteBackup,
+  unlinkAccountDevice,
 } from './syncService';
 import type { CampaignConfig, PropagandaPiece, SupportTicket, UserAccount, UserPresence, UserRole } from './types';
 
@@ -169,6 +172,11 @@ export function AdminApp() {
 
   const handleDeleteAccount = async (id: string) => {
     await deleteRemoteAccount(id);
+    void loadAll();
+  };
+
+  const handleUnlinkDevice = async (id: string) => {
+    await unlinkAccountDevice(id, 'admin');
     void loadAll();
   };
 
@@ -742,7 +750,14 @@ export function AdminApp() {
               </form>
 
               <div className="card">
-                <div className="card-title">Cuentas Activas ({accounts.length})</div>
+                <div className="card-title">
+                  <span>Cuentas Activas ({accounts.length})</span>
+                  <span className="badge badge-info">
+                    <Smartphone size={12} />{' '}
+                    {accounts.filter((a) => Boolean(a.boundDeviceId)).length} dispositivo(s)
+                    autorizado(s)
+                  </span>
+                </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {accounts.map((acc) => (
                     <div
@@ -751,27 +766,47 @@ export function AdminApp() {
                         display: 'flex',
                         justifyContent: 'space-between',
                         alignItems: 'center',
+                        gap: 8,
                         padding: '10px 12px',
                         borderRadius: 8,
                         background: 'var(--surface-muted)',
                         fontSize: 13,
                       }}
                     >
-                      <div>
+                      <div style={{ minWidth: 0 }}>
                         <strong>{acc.fullName}</strong>
                         <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                          Usuario: <strong>{acc.username}</strong> · Rol: {acc.role} · Clave
-                          cifrada (scrypt)
+                          Usuario: <strong>{acc.username}</strong> · Rol: {acc.role} ·{' '}
+                          {acc.passwordChangedAt ? 'Clave personalizada' : 'Clave inicial'}
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                          {acc.role === 'admin'
+                            ? 'Acceso administrador (sin bloqueo de dispositivo)'
+                            : acc.boundDeviceId
+                            ? `Dispositivo autorizado: ${acc.boundDeviceLabel || 'Móvil'} (${acc.boundDeviceId.slice(0, 8)}…)`
+                            : 'Sin dispositivo vinculado aún (se bloqueará al primer inicio)'}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        className="btn btn-outline btn-sm"
-                        onClick={() => void handleDeleteAccount(acc.id)}
-                        aria-label="Eliminar cuenta"
-                      >
-                        <Trash2 size={14} color="var(--danger)" />
-                      </button>
+                      <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                        {acc.boundDeviceId && (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            title="Desvincular dispositivo autorizado"
+                            onClick={() => void handleUnlinkDevice(acc.id)}
+                          >
+                            <Unlink size={14} /> Desvincular
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={() => void handleDeleteAccount(acc.id)}
+                          aria-label="Eliminar cuenta"
+                        >
+                          <Trash2 size={14} color="var(--danger)" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>

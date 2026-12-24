@@ -126,7 +126,11 @@ export interface UserAccount {
   username: string;
   password: string;
   fullName: string;
-  role: UserRole;
+  role: UserRole | 'admin';
+  boundDeviceId?: string | null;
+  boundDeviceLabel?: string | null;
+  boundAt?: string | null;
+  passwordChangedAt?: string | null;
 }
 
 export interface AppSession {

@@ -137,6 +137,45 @@ export interface LoginResult {
   };
 }
 
+const DEVICE_ID_KEY = 'app_device_id_v1';
+
+export function getOrCreateDeviceId(): string {
+  if (typeof localStorage === 'undefined') return 'web-device';
+  let id = localStorage.getItem(DEVICE_ID_KEY);
+  if (!id) {
+    id =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(DEVICE_ID_KEY, id);
+  }
+  return id;
+}
+
+export function getDeviceLabel(): string {
+  if (typeof navigator === 'undefined') return 'Dispositivo';
+  const ua = navigator.userAgent || '';
+  const os = /Android/i.test(ua)
+    ? 'Android'
+    : /iPhone|iPad|iPod/i.test(ua)
+    ? 'iOS'
+    : /Windows/i.test(ua)
+    ? 'Windows'
+    : /Mac/i.test(ua)
+    ? 'Mac'
+    : 'Navegador';
+  const browser = /Edg\//i.test(ua)
+    ? 'Edge'
+    : /Chrome/i.test(ua)
+    ? 'Chrome'
+    : /Safari/i.test(ua)
+    ? 'Safari'
+    : /Firefox/i.test(ua)
+    ? 'Firefox'
+    : 'Web';
+  return `${os} · ${browser}`;
+}
+
 export async function loginWithServer(
   username: string,
   password: string,
@@ -148,7 +187,12 @@ export async function loginWithServer(
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({
+        username,
+        password,
+        deviceId: getOrCreateDeviceId(),
+        deviceLabel: getDeviceLabel(),
+      }),
     },
     scope
   );
@@ -288,6 +332,38 @@ export async function deleteRemoteAccount(
     scope
   );
   return Boolean(out && out.res.ok);
+}
+
+export async function unlinkAccountDevice(
+  id: string,
+  scope: AuthScope = 'admin'
+): Promise<boolean> {
+  const out = await fetchWithAutoDiscovery(
+    `/api/accounts/${encodeURIComponent(id)}/unlink-device`,
+    { method: 'POST' },
+    scope
+  );
+  return Boolean(out && out.res.ok);
+}
+
+export async function changeOwnPassword(
+  currentPassword: string,
+  newPassword: string,
+  scope: AuthScope = 'app'
+): Promise<{ ok: boolean; error?: string }> {
+  const out = await fetchWithAutoDiscovery(
+    '/api/auth/change-password',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword, newPassword }),
+    },
+    scope
+  );
+  if (!out) return { ok: false, error: 'Sin conexión con el servidor PC.' };
+  const body = (await out.res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!out.res.ok) return { ok: false, error: body.error || 'No se pudo cambiar la contraseña.' };
+  return { ok: true };
 }
 
 export async function triggerRemoteBackup(

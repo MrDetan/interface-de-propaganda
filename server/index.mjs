@@ -78,9 +78,12 @@ function verifyToken(token) {
   try {
     const payload = JSON.parse(Buffer.from(data, 'base64url').toString('utf8'));
     if (!payload.exp || Date.now() > payload.exp) return null;
-    // Verificar que la cuenta no haya sido eliminada (revocación inmediata)
-    const exists = db.accounts.some((a) => a.id === payload.sub && a.username === payload.username);
-    if (!exists) return null;
+    // Verificar que la cuenta no haya sido eliminada y siga vinculada al mismo dispositivo
+    const acc = db.accounts.find((a) => a.id === payload.sub && a.username === payload.username);
+    if (!acc) return null;
+    if (acc.role !== 'admin' && acc.boundDeviceId && payload.deviceId !== acc.boundDeviceId) {
+      return null;
+    }
     return payload;
   } catch {
     return null;
@@ -99,6 +102,10 @@ function sanitizeAccountForClient(acc) {
     username: acc.username,
     fullName: acc.fullName,
     role: acc.role,
+    boundDeviceId: acc.boundDeviceId || null,
+    boundDeviceLabel: acc.boundDeviceLabel || null,
+    boundAt: acc.boundAt || null,
+    passwordChangedAt: acc.passwordChangedAt || null,
   };
 }
 
@@ -588,11 +595,32 @@ function loadSupportContact() {
       const body = await readJsonBody(req);
       const uname = String(body.username || '').trim().toLowerCase();
       const pass = String(body.password || '');
+      const deviceId = String(body.deviceId || '').trim().slice(0, 80);
+      const deviceLabel = String(body.deviceLabel || '').trim().slice(0, 80);
       const acc = db.accounts.find((a) => a.username.toLowerCase() === uname);
       if (!acc || !verifyPassword(pass, acc.passwordHash)) {
         recordFailedLogin(clientIp);
         sendJson(req, res, 401, { error: 'Usuario o contraseña incorrectos.' });
         return;
+      }
+      if (acc.role !== 'admin') {
+        if (!deviceId) {
+          sendJson(req, res, 400, { error: 'No se pudo identificar el dispositivo.' });
+          return;
+        }
+        if (acc.boundDeviceId && acc.boundDeviceId !== deviceId) {
+          sendJson(req, res, 403, {
+            error: `Cuenta bloqueada en otro dispositivo (${acc.boundDeviceLabel || 'autorizado'}). Pide al Administrador desvincularla.`,
+          });
+          return;
+        }
+        if (!acc.boundDeviceId) {
+          acc.boundDeviceId = deviceId;
+          acc.boundDeviceLabel = deviceLabel || 'Dispositivo móvil';
+          acc.boundAt = new Date().toISOString();
+          saveDb();
+          broadcast('accounts', db.accounts.map(sanitizeAccountForClient), ['admin']);
+        }
       }
       clearFailedLogin(clientIp);
       const token = signToken({
@@ -600,6 +628,7 @@ function loadSupportContact() {
         username: acc.username,
         fullName: acc.fullName,
         role: acc.role,
+        deviceId: deviceId || undefined,
         exp: Date.now() + TOKEN_TTL_MS,
       });
       sendJson(req, res, 200, {
@@ -628,6 +657,32 @@ function loadSupportContact() {
   const authUser = verifyToken(extractToken(req, url));
   if (!authUser) {
     sendJson(req, res, 401, { error: 'Sesión inválida o expirada. Inicia sesión nuevamente.' });
+    return;
+  }
+
+  // Cambiar propia contraseña (requiere sesión activa y contraseña actual)
+  if (url.pathname === '/api/auth/change-password' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const currentPassword = String(body.currentPassword || '');
+      const newPassword = String(body.newPassword || '');
+      if (newPassword.length < 6) {
+        sendJson(req, res, 400, { error: 'La nueva contraseña debe tener al menos 6 caracteres.' });
+        return;
+      }
+      const acc = db.accounts.find((a) => a.id === authUser.sub);
+      if (!acc || !verifyPassword(currentPassword, acc.passwordHash)) {
+        sendJson(req, res, 401, { error: 'La contraseña actual no es correcta.' });
+        return;
+      }
+      acc.passwordHash = hashPassword(newPassword);
+      acc.passwordChangedAt = new Date().toISOString();
+      saveDb();
+      broadcast('accounts', db.accounts.map(sanitizeAccountForClient), ['admin']);
+      sendJson(req, res, 200, { ok: true });
+    } catch (err) {
+      sendJson(req, res, 400, { error: String(err) });
+    }
     return;
   }
 
@@ -706,12 +761,17 @@ function loadSupportContact() {
           ? 'coordinacion'
           : 'brigadista';
 
+      const existing = idx >= 0 ? db.accounts[idx] : null;
       const cleanAcc = {
-        id: idx >= 0 ? db.accounts[idx].id : acc.id || `u-${Date.now()}`,
+        id: existing ? existing.id : acc.id || `u-${Date.now()}`,
         username: uname,
         fullName: acc.fullName.trim(),
         role,
         passwordHash: hashPassword(String(acc.password)),
+        boundDeviceId: existing?.boundDeviceId,
+        boundDeviceLabel: existing?.boundDeviceLabel,
+        boundAt: existing?.boundAt,
+        passwordChangedAt: existing?.passwordChangedAt,
       };
       if (idx >= 0) db.accounts[idx] = cleanAcc;
       else db.accounts.push(cleanAcc);
@@ -722,6 +782,31 @@ function loadSupportContact() {
     } catch (err) {
       sendJson(req, res, 400, { error: String(err) });
     }
+    return;
+  }
+
+  // Desvincular dispositivo autorizado (EXCLUSIVO Administrador)
+  if (
+    url.pathname.startsWith('/api/accounts/') &&
+    url.pathname.endsWith('/unlink-device') &&
+    req.method === 'POST'
+  ) {
+    if (authUser.role !== 'admin') {
+      sendJson(req, res, 403, { error: 'Solo el Administrador puede desvincular dispositivos.' });
+      return;
+    }
+    const id = url.pathname.replace('/api/accounts/', '').replace('/unlink-device', '');
+    const acc = db.accounts.find((a) => a.id === id);
+    if (!acc) {
+      sendJson(req, res, 404, { error: 'Cuenta no encontrada.' });
+      return;
+    }
+    delete acc.boundDeviceId;
+    delete acc.boundDeviceLabel;
+    delete acc.boundAt;
+    saveDb();
+    broadcast('accounts', db.accounts.map(sanitizeAccountForClient), ['admin']);
+    sendJson(req, res, 200, { ok: true });
     return;
   }
 

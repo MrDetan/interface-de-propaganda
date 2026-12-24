@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  KeyRound,
   LifeBuoy,
   LogOut,
   MessageCircle,
@@ -15,7 +16,7 @@ import {
 } from 'lucide-react';
 import { ROLE_LABELS } from '../legalRules';
 import { KEYS, idbGet, idbSet } from '../storage';
-import { openSupportWhatsApp, saveSupportTicketToCloud } from '../syncService';
+import { changeOwnPassword, openSupportWhatsApp, saveSupportTicketToCloud } from '../syncService';
 import type { AppSession, SupportTicket, ThemeMode } from '../types';
 import { SUPPORT_CONTACT_NAME } from '../usersDb';
 
@@ -50,6 +51,13 @@ export function SettingsTab({
   const [category, setCategory] = useState<SupportTicket['category']>('error_app');
   const [description, setDescription] = useState('');
   const [ticketMsg, setTicketMsg] = useState('');
+  const [showPassForm, setShowPassForm] = useState(false);
+  const [currPass, setCurrPass] = useState('');
+  const [newPass, setNewPass] = useState('');
+  const [confirmPass, setConfirmPass] = useState('');
+  const [passMsg, setPassMsg] = useState('');
+  const [passErr, setPassErr] = useState('');
+  const [passBusy, setPassBusy] = useState(false);
 
   useEffect(() => {
     idbGet<SupportTicket[]>(KEYS.TICKETS).then((saved) => {
@@ -76,6 +84,33 @@ export function SettingsTab({
     setDescription('');
     setTicketMsg('Ticket enviado correctamente al equipo de soporte.');
     setTimeout(() => setTicketMsg(''), 4000);
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPassErr('');
+    setPassMsg('');
+    if (newPass.length < 6) {
+      setPassErr('La nueva contraseña debe tener al menos 6 caracteres.');
+      return;
+    }
+    if (newPass !== confirmPass) {
+      setPassErr('Las contraseñas nuevas no coinciden.');
+      return;
+    }
+    setPassBusy(true);
+    const res = await changeOwnPassword(currPass, newPass, 'app');
+    setPassBusy(false);
+    if (!res.ok) {
+      setPassErr(res.error || 'No se pudo actualizar.');
+      return;
+    }
+    setCurrPass('');
+    setNewPass('');
+    setConfirmPass('');
+    setShowPassForm(false);
+    setPassMsg('Contraseña actualizada correctamente.');
+    setTimeout(() => setPassMsg(''), 4000);
   };
 
   return (
@@ -186,10 +221,84 @@ export function SettingsTab({
                 <div className="kv-value">{ROLE_LABELS[session.role]}</div>
               </div>
             </div>
-            <button className="btn btn-danger btn-block" onClick={onLogout}>
-              <LogOut size={16} />
-              Cerrar sesión
-            </button>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-outline btn-block"
+                onClick={() => {
+                  setShowPassForm((v) => !v);
+                  setPassErr('');
+                }}
+              >
+                <KeyRound size={16} />
+                Cambiar mi contraseña
+              </button>
+
+              {passMsg && (
+                <div className="alert-box alert-success" style={{ margin: 0 }}>
+                  <CheckCircle2 size={16} />
+                  <span>{passMsg}</span>
+                </div>
+              )}
+
+              {showPassForm && (
+                <form
+                  onSubmit={(e) => void handleChangePassword(e)}
+                  style={{
+                    padding: 12,
+                    borderRadius: 10,
+                    background: 'var(--surface-muted)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <label>Contraseña actual</label>
+                    <input
+                      className="input"
+                      type="password"
+                      required
+                      value={currPass}
+                      onChange={(e) => setCurrPass(e.target.value)}
+                    />
+                  </div>
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <label>Nueva contraseña (mín. 6 caracteres)</label>
+                    <input
+                      className="input"
+                      type="password"
+                      required
+                      minLength={6}
+                      value={newPass}
+                      onChange={(e) => setNewPass(e.target.value)}
+                    />
+                  </div>
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <label>Confirmar nueva contraseña</label>
+                    <input
+                      className="input"
+                      type="password"
+                      required
+                      minLength={6}
+                      value={confirmPass}
+                      onChange={(e) => setConfirmPass(e.target.value)}
+                    />
+                  </div>
+                  {passErr && (
+                    <div style={{ fontSize: 12, color: 'var(--danger)' }}>{passErr}</div>
+                  )}
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={passBusy}>
+                    {passBusy ? 'Guardando...' : 'Guardar nueva contraseña'}
+                  </button>
+                </form>
+              )}
+
+              <button className="btn btn-danger btn-block" onClick={onLogout}>
+                <LogOut size={16} />
+                Cerrar sesión
+              </button>
+            </div>
           </div>
         </>
       ) : (
