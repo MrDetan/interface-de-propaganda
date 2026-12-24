@@ -6,7 +6,7 @@ import {
   PlusCircle,
   ShieldAlert,
 } from 'lucide-react';
-import { STAGE_LABELS, TYPE_LABELS, evaluateLegalCompliance, getRemovalCountdown } from '../legalRules';
+import { STAGE_LABELS, TYPE_LABELS, evaluateLegalCompliance, getElectoralStatus } from '../legalRules';
 import type { CampaignConfig, PropagandaPiece, PropagandaType, UserRole } from '../types';
 import { CountUp } from './MotionPrimitives';
 
@@ -57,9 +57,9 @@ export function DashboardTab({
   const pendientesCoordinacionCount = pieces.filter((p) => p.status === 'propuesta').length;
   const retiradasCount = pieces.filter((p) => p.status === 'retirada').length;
 
-  const countdown = getRemovalCountdown(config.electionDate);
+  const countdown = getElectoralStatus(config);
   const showStageCard =
-    !isBrigadista || config.currentStage === 'veda' || countdown.isPostElection;
+    !isBrigadista || countdown.isVeda || countdown.isPostElection;
 
   return (
     <>
@@ -94,10 +94,10 @@ export function DashboardTab({
               <CalendarClock size={17} color="var(--primary)" style={{ flexShrink: 0 }} />
               <div style={{ minWidth: 0 }}>
                 <div style={{ fontSize: 13, fontWeight: 800, lineHeight: 1.2 }}>
-                  {STAGE_LABELS[config.currentStage]}
+                  {STAGE_LABELS[countdown.effectiveStage]}
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                  Retiro límite: {countdown.deadlineDate} (7d post-jornada)
+                  Jornada: {config.electionDate} · Límite retiro: {countdown.deadlineDate}
                 </div>
               </div>
             </div>
@@ -105,7 +105,7 @@ export function DashboardTab({
               className={`badge ${
                 countdown.isOverdue
                   ? 'badge-danger'
-                  : countdown.isPostElection
+                  : countdown.isPostElection || countdown.isVeda
                   ? 'badge-warning'
                   : 'badge-success'
               }`}
@@ -114,11 +114,13 @@ export function DashboardTab({
                 ? 'Vencido'
                 : countdown.isPostElection
                 ? `${countdown.daysLeftToRemove}d rest.`
-                : 'En plazo'}
+                : countdown.isVeda
+                ? 'Veda activa'
+                : `${countdown.daysToElection}d p/ jornada`}
             </span>
           </div>
 
-          {config.currentStage === 'veda' && (
+          {countdown.isVeda && (
             <div
               className="alert-box alert-danger"
               style={{ marginTop: 8, padding: '8px 10px', fontSize: 12 }}

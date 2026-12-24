@@ -1,4 +1,4 @@
-import type { PropagandaPiece, SupportTicket, UserAccount, UserPresence } from './types';
+import type { CampaignConfig, PropagandaPiece, SupportTicket, UserAccount, UserPresence } from './types';
 
 export type AuthScope = 'app' | 'admin';
 
@@ -99,8 +99,15 @@ async function fetchWithAutoDiscovery(
 
   const firstBase = getServerUrl();
   if (!firstBase) return null;
+  const notifyIfExpired = (res: Response) => {
+    if (res.status === 401 && path !== '/api/auth/login' && typeof window !== 'undefined') {
+      clearAuthToken(scope);
+      window.dispatchEvent(new CustomEvent('app:auth-expired', { detail: { scope } }));
+    }
+  };
   try {
     const res = await fetch(`${firstBase}${path}`, reqInit);
+    notifyIfExpired(res);
     if (res.ok || res.status === 401 || res.status === 403 || res.status === 429) {
       return { res, base: firstBase };
     }
@@ -112,6 +119,7 @@ async function fetchWithAutoDiscovery(
   if (!refreshedBase || refreshedBase === firstBase) return null;
   try {
     const res2 = await fetch(`${refreshedBase}${path}`, reqInit);
+    notifyIfExpired(res2);
     return { res: res2, base: refreshedBase };
   } catch {
     return null;
@@ -290,12 +298,55 @@ export async function triggerRemoteBackup(
   return (await out.res.json()) as { ok: boolean; file?: string; error?: string };
 }
 
+export async function fetchRemoteConfig(
+  scope: AuthScope = 'app'
+): Promise<Partial<CampaignConfig> | null> {
+  const out = await fetchWithAutoDiscovery('/api/config', undefined, scope);
+  if (!out || !out.res.ok) return null;
+  return (await out.res.json()) as Partial<CampaignConfig>;
+}
+
+export async function saveRemoteConfig(
+  config: Partial<CampaignConfig>,
+  scope: AuthScope = 'admin'
+): Promise<Partial<CampaignConfig> | null> {
+  const out = await fetchWithAutoDiscovery(
+    '/api/config',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    },
+    scope
+  );
+  if (!out || !out.res.ok) return null;
+  return (await out.res.json()) as Partial<CampaignConfig>;
+}
+
+export async function downloadFinanzasZip(
+  scope: AuthScope = 'app'
+): Promise<{ ok: boolean; error?: string }> {
+  const out = await fetchWithAutoDiscovery('/api/export/finanzas-zip', undefined, scope);
+  if (!out || !out.res.ok) {
+    return { ok: false, error: 'No se pudo descargar el paquete ZIP del servidor.' };
+  }
+  const blob = await out.res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `expediente_finanzas_${new Date().toISOString().slice(0, 10)}.zip`;
+  a.click();
+  URL.revokeObjectURL(url);
+  return { ok: true };
+}
+
 export function subscribeToServerEvents(
   handlers: {
     onPieces?: (pieces: PropagandaPiece[]) => void;
     onUsers?: (users: UserPresence[]) => void;
     onTickets?: (tickets: SupportTicket[]) => void;
     onAccounts?: (accounts: Omit<UserAccount, 'password'>[]) => void;
+    onConfig?: (config: Partial<CampaignConfig>) => void;
   },
   scope: AuthScope = 'app'
 ): () => void {
@@ -329,6 +380,13 @@ export function subscribeToServerEvents(
   es.addEventListener('accounts', (ev) => {
     try {
       handlers.onAccounts?.(JSON.parse((ev as MessageEvent).data) as Omit<UserAccount, 'password'>[]);
+    } catch {
+      // ignore
+    }
+  });
+  es.addEventListener('config', (ev) => {
+    try {
+      handlers.onConfig?.(JSON.parse((ev as MessageEvent).data) as Partial<CampaignConfig>);
     } catch {
       // ignore
     }

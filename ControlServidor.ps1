@@ -1,4 +1,4 @@
-Add-Type -AssemblyName System.Windows.Forms
+﻿Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
 $script:pidFile = Join-Path $env:TEMP "propaganda_server_pids.json"
@@ -139,9 +139,18 @@ $pollTimer.Add_Tick({
       $jsonFile = Join-Path $env:TEMP "server.json"
       "{`"serverUrl`":`"$tunnelUrl`"}" | Out-File -FilePath $jsonFile -Encoding utf8 -NoNewline
       Start-Process -FilePath "gh" -ArgumentList "gist edit $($script:gistId) `"$jsonFile`"" -NoNewWindow -Wait
+      $pidsNow = Get-SavedPids
+      if ($null -ne $pidsNow) {
+        @{
+          serverPid = $pidsNow.serverPid
+          tunnelPid = $pidsNow.tunnelPid
+          watchdogPid = $pidsNow.watchdogPid
+          tunnelUrl = $tunnelUrl
+        } | ConvertTo-Json | Out-File -FilePath $script:pidFile -Encoding utf8
+      }
       $lblStatus.Text = "Estado: ENCENDIDO"
       $lblStatus.ForeColor = [System.Drawing.Color]::DarkGreen
-      $lblInfo.Text = "Servidor activo en segundo plano (puedes cerrar esta ventana)`nDatos y fotos en: server\data\"
+      $lblInfo.Text = "Servidor y vigilante activos en segundo plano (puedes cerrar esta ventana)`nBaseDatos_Propaganda | Respaldo auto 9:00 PM"
       $btnStart.Enabled = $false
       $btnStop.Enabled = $true
     }
@@ -184,7 +193,17 @@ $btnStart.Add_Click({
       $lblInfo.Text = "cloudflared no encontrado (solo red local http://localhost:3001)"
     }
 
-    @{ serverPid = $serverPid; tunnelPid = $tunnelPid } | ConvertTo-Json | Out-File -FilePath $script:pidFile -Encoding utf8
+    $watchdogPid = $null
+    if (Test-Path "$workDir\tunnel_watchdog.ps1") {
+      $wdRes = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+        CommandLine = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$workDir\tunnel_watchdog.ps1`""
+        CurrentDirectory = $workDir
+        ProcessStartupInformation = $startupInfo
+      }
+      $watchdogPid = $wdRes.ProcessId
+    }
+
+    @{ serverPid = $serverPid; tunnelPid = $tunnelPid; watchdogPid = $watchdogPid; tunnelUrl = $null } | ConvertTo-Json | Out-File -FilePath $script:pidFile -Encoding utf8
     $lblStatus.Text = "Estado: ENCENDIDO"
     $lblStatus.ForeColor = [System.Drawing.Color]::DarkGreen
     $btnStart.Enabled = $false
@@ -195,7 +214,9 @@ $btnStart.Add_Click({
 $btnStop.Add_Click({
   $pollTimer.Stop()
   $pids = Get-SavedPids
+  if (Test-Path $script:pidFile) { Remove-Item $script:pidFile -Force -ErrorAction SilentlyContinue }
   if ($null -ne $pids) {
+    if ($pids.watchdogPid) { taskkill /PID $pids.watchdogPid /T /F 2>$null | Out-Null }
     if ($pids.serverPid) { taskkill /PID $pids.serverPid /T /F 2>$null | Out-Null }
     if ($pids.tunnelPid) { taskkill /PID $pids.tunnelPid /T /F 2>$null | Out-Null }
   }

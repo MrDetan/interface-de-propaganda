@@ -1,10 +1,13 @@
-import { Download, FileSpreadsheet, Printer, Settings } from 'lucide-react';
+import { useState } from 'react';
+import { Download, FileSpreadsheet, FolderArchive, Printer, Settings } from 'lucide-react';
 import {
   STAGE_LABELS,
   STATUS_LABELS,
   TYPE_LABELS,
   evaluateLegalCompliance,
+  getElectoralStatus,
 } from '../legalRules';
+import { downloadFinanzasZip } from '../syncService';
 import type { CampaignConfig, ElectoralStage, PropagandaPiece } from '../types';
 
 interface Props {
@@ -24,6 +27,17 @@ function downloadBlob(content: string, filename: string, mimeType: string) {
 }
 
 export function AuditAdminTab({ pieces, config, onUpdateConfig }: Props) {
+  const [zipBusy, setZipBusy] = useState(false);
+  const [zipMsg, setZipMsg] = useState('');
+  const electoral = getElectoralStatus(config);
+
+  const handleDownloadZip = async () => {
+    setZipBusy(true);
+    setZipMsg('');
+    const res = await downloadFinanzasZip('app');
+    setZipBusy(false);
+    if (!res.ok) setZipMsg(res.error || 'Error al generar ZIP');
+  };
   const handleExportCsv = () => {
     const headers = [
       'Codigo',
@@ -164,7 +178,18 @@ export function AuditAdminTab({ pieces, config, onUpdateConfig }: Props) {
         </p>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <button className="btn btn-primary btn-block" onClick={handleExportCsv}>
+          <button
+            className="btn btn-primary btn-block"
+            disabled={zipBusy}
+            onClick={() => void handleDownloadZip()}
+          >
+            <FolderArchive size={16} />
+            {zipBusy ? 'Empaquetando ZIP con fotos...' : 'Descargar paquete ZIP Finanzas (CSV + fotos)'}
+          </button>
+          {zipMsg && (
+            <div style={{ fontSize: 12, color: 'var(--danger)' }}>{zipMsg}</div>
+          )}
+          <button className="btn btn-outline btn-block" onClick={handleExportCsv}>
             <Download size={16} />
             Exportar tabla CSV (Excel)
           </button>
@@ -204,8 +229,8 @@ export function AuditAdminTab({ pieces, config, onUpdateConfig }: Props) {
           </select>
         </div>
 
-        <div className="field" style={{ marginBottom: 0 }}>
-          <label>Fecha jornada electoral</label>
+        <div className="field">
+          <label>Fecha jornada electoral (calcula veda y 7 días de retiro automático)</label>
           <input
             className="input"
             type="date"
@@ -213,6 +238,18 @@ export function AuditAdminTab({ pieces, config, onUpdateConfig }: Props) {
             onChange={(e) => onUpdateConfig({ ...config, electionDate: e.target.value })}
           />
         </div>
+
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+          <input
+            type="checkbox"
+            checked={config.autoStage !== false}
+            onChange={(e) => onUpdateConfig({ ...config, autoStage: e.target.checked })}
+          />
+          <span>
+            Activar veda (3 días antes) y retiro (7 días después) automáticamente · Estado actual:{' '}
+            <strong>{STAGE_LABELS[electoral.effectiveStage]}</strong>
+          </span>
+        </label>
       </div>
     </>
   );

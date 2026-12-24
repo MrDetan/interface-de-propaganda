@@ -24,11 +24,14 @@ import { SEED_CONFIG, SEED_PIECES, SEED_SUPPLIERS } from './seedData';
 import { KEYS, idbSet, loadAllData } from './storage';
 import {
   clearAuthToken,
+  fetchRemoteConfig,
   fetchRemotePieces,
   getAuthToken,
   getServerUrl,
   isServerConfigured,
+  loginWithServer,
   resolveActiveServerUrl,
+  saveRemoteConfig,
   subscribeToServerEvents,
   syncPendingPieces,
   upsertPieceToCloud,
@@ -56,6 +59,10 @@ export function App() {
   const [toastMsg, setToastMsg] = useState('');
   const [serverReady, setServerReady] = useState(false);
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
+  const [sessionExpired, setSessionExpired] = useState<boolean>(false);
+  const [reloginPass, setReloginPass] = useState('');
+  const [reloginErr, setReloginErr] = useState('');
+  const [reloginBusy, setReloginBusy] = useState(false);
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem('app_theme_v1');
     return saved === 'dark' ? 'dark' : 'light';
@@ -77,10 +84,20 @@ export function App() {
         await resolveActiveServerUrl();
         setServerReady(true);
         if (getAuthToken('app')) {
-          const remote = await fetchRemotePieces('app');
+          const [remote, remoteCfg] = await Promise.all([
+            fetchRemotePieces('app'),
+            fetchRemoteConfig('app'),
+          ]);
           if (remote && remote.length > 0) {
             setPieces(remote);
             void idbSet(KEYS.PIECES, remote);
+          }
+          if (remoteCfg) {
+            setConfig((prev) => {
+              const merged = { ...prev, ...remoteCfg };
+              void idbSet(KEYS.CONFIG, merged);
+              return merged;
+            });
           }
         }
       } else {
@@ -107,11 +124,19 @@ export function App() {
       });
     };
     const onOffline = () => setIsOnline(false);
+    const onAuthExpired = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ scope?: string }>).detail;
+      if (!detail?.scope || detail.scope === 'app') {
+        setSessionExpired(true);
+      }
+    };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    window.addEventListener('app:auth-expired', onAuthExpired);
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      window.removeEventListener('app:auth-expired', onAuthExpired);
     };
   }, []);
 
@@ -180,6 +205,13 @@ export function App() {
       onPieces: (remote) => {
         setPieces(remote);
         void idbSet(KEYS.PIECES, remote);
+      },
+      onConfig: (remoteCfg) => {
+        setConfig((prev) => {
+          const merged = { ...prev, ...remoteCfg };
+          void idbSet(KEYS.CONFIG, merged);
+          return merged;
+        });
       },
     });
   }, [serverReady, session?.authenticated, isOnline]);
@@ -279,6 +311,31 @@ export function App() {
   const handleUpdateConfig = (next: CampaignConfig) => {
     setConfig(next);
     void idbSet(KEYS.CONFIG, next);
+    if (isOnline && isServerConfigured() && getAuthToken('app')) {
+      void saveRemoteConfig(next, 'app');
+    }
+  };
+
+  const handleRenewSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session) return;
+    setReloginErr('');
+    setReloginBusy(true);
+    const uname = session.username ?? session.userName;
+    const res = await loginWithServer(uname, reloginPass, 'app');
+    setReloginBusy(false);
+    if (!res.ok) {
+      setReloginErr(res.error || 'Contraseña incorrecta.');
+      return;
+    }
+    setSessionExpired(false);
+    setReloginPass('');
+    const synced = await syncPendingPieces(pieces, 'app');
+    const remote = await fetchRemotePieces('app');
+    const finalList = remote && remote.length > 0 ? remote : synced;
+    persistPieces(finalList);
+    setToastMsg('Sesión renovada y piezas pendientes sincronizadas.');
+    setTimeout(() => setToastMsg(''), 4000);
   };
 
   if (!loaded) {
@@ -294,7 +351,7 @@ export function App() {
     session.role === 'brigadista' &&
     (!session.activeMaterials || session.activeMaterials.length === 0);
 
-  if (!session?.authenticated || !getAuthToken('app') || needsBrigadistaMaterial) {
+  if (!session?.authenticated || needsBrigadistaMaterial) {
     const activeUserAccount = needsBrigadistaMaterial
       ? {
           id: 'active',
@@ -513,6 +570,79 @@ export function App() {
           onClose={() => setSelectedPiece(null)}
           onUpdatePiece={handleUpdatePiece}
         />
+      )}
+
+      {isOnline && (sessionExpired || !getAuthToken('app')) && (
+        <div
+          className="modal-backdrop"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0,0,0,0.65)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+            zIndex: 2000,
+          }}
+        >
+          <form
+            className="card"
+            onSubmit={handleRenewSession}
+            style={{ width: '100%', maxWidth: 380, margin: 0 }}
+          >
+            <div className="card-title">Sesión expirada</div>
+            <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 12 }}>
+              {pendingSyncCount > 0
+                ? `Sesión expirada, inicia sesión para sincronizar tus ${pendingSyncCount} piezas pendientes. Tus borradores siguen guardados.`
+                : 'Sesión expirada, inicia sesión para continuar sincronizando en tiempo real.'}
+            </p>
+            <div className="field">
+              <label>Usuario</label>
+              <input
+                className="input"
+                type="text"
+                readOnly
+                value={session.username ?? session.userName}
+              />
+            </div>
+            <div className="field">
+              <label>Contraseña</label>
+              <input
+                className="input"
+                type="password"
+                autoFocus
+                required
+                placeholder="Ingresa tu contraseña"
+                value={reloginPass}
+                onChange={(e) => setReloginPass(e.target.value)}
+              />
+            </div>
+            {reloginErr && (
+              <div style={{ fontSize: 12, color: 'var(--danger)', marginBottom: 10 }}>
+                {reloginErr}
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-outline"
+                style={{ flex: 1 }}
+                onClick={handleLogout}
+              >
+                Cambiar cuenta
+              </button>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                style={{ flex: 1 }}
+                disabled={reloginBusy}
+              >
+                {reloginBusy ? 'Validando...' : 'Renovar sesión'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

@@ -3,8 +3,10 @@ import {
   Activity,
   AlertTriangle,
   Archive,
+  CalendarClock,
   Database,
   Download,
+  FolderArchive,
   Lock,
   LogOut,
   MapPin,
@@ -20,12 +22,14 @@ import {
 } from 'lucide-react';
 import { LeafletMap } from './components/LeafletMap';
 import { CountUp } from './components/MotionPrimitives';
-import { STATUS_LABELS, TYPE_LABELS, evaluateLegalCompliance } from './legalRules';
-import { SEED_PIECES } from './seedData';
+import { STAGE_LABELS, STATUS_LABELS, TYPE_LABELS, evaluateLegalCompliance, getElectoralStatus } from './legalRules';
+import { SEED_CONFIG, SEED_PIECES } from './seedData';
 import {
   clearAuthToken,
   deleteRemoteAccount,
+  downloadFinanzasZip,
   fetchRemoteAccounts,
+  fetchRemoteConfig,
   fetchRemotePieces,
   fetchRemoteTickets,
   fetchRemoteUsers,
@@ -34,10 +38,11 @@ import {
   loginWithServer,
   resolveActiveServerUrl,
   saveRemoteAccount,
+  saveRemoteConfig,
   subscribeToServerEvents,
   triggerRemoteBackup,
 } from './syncService';
-import type { PropagandaPiece, SupportTicket, UserAccount, UserPresence, UserRole } from './types';
+import type { CampaignConfig, PropagandaPiece, SupportTicket, UserAccount, UserPresence, UserRole } from './types';
 
 type AdminTab = 'resumen' | 'usuarios' | 'datos' | 'alertas';
 
@@ -53,9 +58,11 @@ export function AdminApp() {
   const [users, setUsers] = useState<UserPresence[]>([]);
   const [accounts, setAccounts] = useState<Omit<UserAccount, 'password'>[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [config, setConfig] = useState<CampaignConfig>(SEED_CONFIG);
   const [lastSync, setLastSync] = useState('Al día');
   const [refreshing, setRefreshing] = useState(false);
   const [backupMsg, setBackupMsg] = useState('');
+  const [zipBusy, setZipBusy] = useState(false);
   const [query, setQuery] = useState('');
   const [selectedPiece, setSelectedPiece] = useState<PropagandaPiece | null>(null);
 
@@ -102,6 +109,9 @@ export function AdminApp() {
         if (acc) setAccounts(acc);
         setLastSync(new Date().toLocaleTimeString('es-MX'));
       });
+      void fetchRemoteConfig('admin').then((cfg) => {
+        if (cfg) setConfig((prev) => ({ ...prev, ...cfg }));
+      });
     };
 
     void resolveActiveServerUrl().then(() => {
@@ -122,6 +132,10 @@ export function AdminApp() {
           },
           onAccounts: (acc) => {
             setAccounts(acc);
+            setLastSync(new Date().toLocaleTimeString('es-MX'));
+          },
+          onConfig: (cfg) => {
+            setConfig((prev) => ({ ...prev, ...cfg }));
             setLastSync(new Date().toLocaleTimeString('es-MX'));
           },
         },
@@ -163,6 +177,17 @@ export function AdminApp() {
     const r = await triggerRemoteBackup();
     setBackupMsg(r.ok ? 'Respaldo ZIP guardado en Propuestas' : `Error: ${r.error}`);
     setTimeout(() => setBackupMsg(''), 4000);
+  };
+
+  const handleDownloadFinanzasZip = async () => {
+    setZipBusy(true);
+    await downloadFinanzasZip('admin');
+    setZipBusy(false);
+  };
+
+  const handleSaveConfig = async (next: CampaignConfig) => {
+    setConfig(next);
+    await saveRemoteConfig(next, 'admin');
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -440,6 +465,14 @@ export function AdminApp() {
             <button type="button" className="btn btn-outline btn-sm" onClick={() => void handleBackupNow()}>
               <Archive size={15} /> {backupMsg || 'Respaldo ZIP'}
             </button>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={zipBusy}
+              onClick={() => void handleDownloadFinanzasZip()}
+            >
+              <FolderArchive size={15} /> {zipBusy ? 'Generando ZIP...' : 'ZIP Finanzas'}
+            </button>
             <button type="button" className="btn btn-outline btn-sm" onClick={handleExportCsv}>
               <Download size={15} /> Exportar CSV
             </button>
@@ -484,6 +517,59 @@ export function AdminApp() {
                 </div>
               </div>
             </div>
+
+            {(() => {
+              const electoral = getElectoralStatus(config);
+              return (
+                <div
+                  className="card"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    flexWrap: 'wrap',
+                    padding: '12px 16px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <CalendarClock size={18} color="var(--primary)" />
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 800 }}>
+                        Jornada Electoral: {config.electionDate} · Etapa:{' '}
+                        {STAGE_LABELS[electoral.effectiveStage]}
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                        {electoral.isPostElection
+                          ? electoral.isOverdue
+                            ? `Plazo de retiro vencido (límite ${electoral.deadlineDate})`
+                            : `Retiro obligatorio activo: quedan ${electoral.daysLeftToRemove} día(s) (límite ${electoral.deadlineDate})`
+                          : electoral.isVeda
+                          ? 'Veda electoral activa automáticamente (3 días antes de la jornada)'
+                          : `Faltan ${electoral.daysToElection} día(s) para la jornada · Veda y retiro automáticos`}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <input
+                      className="input"
+                      type="date"
+                      style={{ width: 155, padding: '6px 10px', fontSize: 13 }}
+                      value={config.electionDate}
+                      onChange={(e) => void handleSaveConfig({ ...config, electionDate: e.target.value })}
+                    />
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                      <input
+                        type="checkbox"
+                        checked={config.autoStage !== false}
+                        onChange={(e) => void handleSaveConfig({ ...config, autoStage: e.target.checked })}
+                      />
+                      Auto veda/retiro
+                    </label>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: 14 }}>
               <div className="card">

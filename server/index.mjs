@@ -1,7 +1,9 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -124,10 +126,19 @@ function migrateAccounts(accounts) {
   return { migrated, changed };
 }
 
+const DEFAULT_CONFIG = {
+  campaignName: 'Interface de propaganda',
+  currentStage: 'campana',
+  electionDate: '2027-06-06',
+  vedaDaysBefore: 3,
+  retiroDaysAfter: 7,
+  autoStage: true,
+};
+
 function loadDb() {
   if (!fs.existsSync(DB_FILE)) {
     const { migrated } = migrateAccounts(DEFAULT_RAW_ACCOUNTS);
-    const initial = { pieces: [], users: [], tickets: [], accounts: migrated };
+    const initial = { pieces: [], users: [], tickets: [], accounts: migrated, config: DEFAULT_CONFIG };
     fs.writeFileSync(DB_FILE, JSON.stringify(initial, null, 2), 'utf8');
     return initial;
   }
@@ -139,6 +150,7 @@ function loadDb() {
       users: Array.isArray(parsed.users) ? parsed.users : [],
       tickets: Array.isArray(parsed.tickets) ? parsed.tickets : [],
       accounts: migrated,
+      config: { ...DEFAULT_CONFIG, ...(parsed.config || {}) },
     };
     if (changed) {
       fs.writeFileSync(DB_FILE, JSON.stringify(loaded, null, 2), 'utf8');
@@ -146,7 +158,7 @@ function loadDb() {
     return loaded;
   } catch {
     const { migrated } = migrateAccounts(DEFAULT_RAW_ACCOUNTS);
-    return { pieces: [], users: [], tickets: [], accounts: migrated };
+    return { pieces: [], users: [], tickets: [], accounts: migrated, config: DEFAULT_CONFIG };
   }
 }
 
@@ -304,12 +316,191 @@ function corsHeaders(req) {
   };
 }
 
+// Limpieza de fotos huérfanas en evidencias/ (archivos > 30 min sin referencia en db.pieces)
+function cleanupOrphanPhotos() {
+  const referenced = new Set();
+  for (const p of db.pieces) {
+    if (p.permitPhotoUrl && typeof p.permitPhotoUrl === 'string' && p.permitPhotoUrl.startsWith('/evidencias/')) {
+      referenced.add(path.normalize(path.join(EVIDENCIAS_DIR, p.permitPhotoUrl.replace('/evidencias/', ''))));
+    }
+    for (const ph of p.photos || []) {
+      if (ph.dataUrl && typeof ph.dataUrl === 'string' && ph.dataUrl.startsWith('/evidencias/')) {
+        referenced.add(path.normalize(path.join(EVIDENCIAS_DIR, ph.dataUrl.replace('/evidencias/', ''))));
+      }
+    }
+  }
+  const cutoff = Date.now() - 30 * 60 * 1000;
+  let removedFiles = 0;
+  if (!fs.existsSync(EVIDENCIAS_DIR)) return { removedFiles };
+  for (const entry of fs.readdirSync(EVIDENCIAS_DIR, { withFileTypes: true })) {
+    const full = path.join(EVIDENCIAS_DIR, entry.name);
+    if (entry.isDirectory()) {
+      for (const f of fs.readdirSync(full)) {
+        const fPath = path.normalize(path.join(full, f));
+        if (!referenced.has(fPath)) {
+          try {
+            const st = fs.statSync(fPath);
+            if (st.mtimeMs < cutoff) {
+              fs.unlinkSync(fPath);
+              removedFiles += 1;
+            }
+          } catch {
+            // ignorar
+          }
+        }
+      }
+      try {
+        if (fs.readdirSync(full).length === 0) fs.rmdirSync(full);
+      } catch {
+        // ignorar
+      }
+    }
+  }
+  return { removedFiles };
+}
+
+setTimeout(() => {
+  const res = cleanupOrphanPhotos();
+  if (res.removedFiles > 0) console.log('Limpieza inicial de fotos huerfanas:', res.removedFiles);
+}, 15_000);
+setInterval(() => {
+  cleanupOrphanPhotos();
+}, 6 * 60 * 60 * 1000);
+
+function csvCell(val) {
+  const s = String(val ?? '').replace(/"/g, '""');
+  return `"${s}"`;
+}
+
+function createFinanzasZip() {
+  return new Promise((resolve) => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    const workTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'finanzas_zip_'));
+    const fotosRoot = path.join(workTmp, 'fotos');
+    fs.mkdirSync(fotosRoot, { recursive: true });
+
+    const headers = [
+      'Folio',
+      'ID-INE',
+      'Tipo',
+      'Estado',
+      'Etapa',
+      'Colonia/Municipio',
+      'Calle',
+      'Seccion Electoral',
+      'Latitud',
+      'Longitud',
+      'Alto (m)',
+      'Ancho (m)',
+      'Cantidad',
+      'Propiedad',
+      'Propietario',
+      'Telefono Propietario',
+      'Permiso Adjunto',
+      'Brigadista',
+      'Fecha Registro',
+      'Carpeta Fotos',
+    ];
+    const rows = [headers.map(csvCell).join(',')];
+
+    for (const p of db.pieces) {
+      const safeKey = String(p.ineId || p.id || 'pieza').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const pieceFotoDirName = `${safeKey}_${String(p.type || 'pieza').replace(/[^a-zA-Z0-9_-]/g, '')}`;
+      const pieceFotoDir = path.join(fotosRoot, pieceFotoDirName);
+      let hasAnyPhoto = false;
+
+      const copyPhotoToExport = (srcUrl, destNameBase) => {
+        if (!srcUrl || typeof srcUrl !== 'string') return;
+        if (srcUrl.startsWith('/evidencias/')) {
+          const srcPath = path.normalize(path.join(EVIDENCIAS_DIR, srcUrl.replace('/evidencias/', '')));
+          if (srcPath.startsWith(EVIDENCIAS_DIR) && fs.existsSync(srcPath)) {
+            fs.mkdirSync(pieceFotoDir, { recursive: true });
+            const ext = path.extname(srcPath) || '.jpg';
+            fs.copyFileSync(srcPath, path.join(pieceFotoDir, `${destNameBase}${ext}`));
+            hasAnyPhoto = true;
+          }
+        } else if (srcUrl.startsWith('data:image/')) {
+          const m = srcUrl.match(/^data:image\/(jpeg|jpg|png|webp);base64,(.+)$/i);
+          if (m) {
+            fs.mkdirSync(pieceFotoDir, { recursive: true });
+            const ext = m[1].toLowerCase() === 'png' ? '.png' : '.jpg';
+            fs.writeFileSync(path.join(pieceFotoDir, `${destNameBase}${ext}`), Buffer.from(m[2], 'base64'));
+            hasAnyPhoto = true;
+          }
+        }
+      };
+
+      if (p.permitPhotoUrl) copyPhotoToExport(p.permitPhotoUrl, 'carta_permiso');
+      (p.photos || []).forEach((ph, idx) => {
+        const kindLabel = ph.kind || 'evidencia';
+        copyPhotoToExport(ph.dataUrl, `${kindLabel}_${idx + 1}`);
+      });
+
+      rows.push(
+        [
+          p.id,
+          p.ineId || '',
+          p.type,
+          p.status,
+          p.stage,
+          p.neighborhood || '',
+          p.street || '',
+          p.electoralSection || '',
+          p.lat ?? '',
+          p.lng ?? '',
+          p.heightMeters ?? '',
+          p.widthMeters ?? '',
+          p.quantity ?? '',
+          p.locationCategory || '',
+          p.ownerName || '',
+          p.ownerPhone || '',
+          p.permitAttached ? 'Si' : 'No',
+          p.history?.[0]?.actorName || '',
+          p.createdAt || '',
+          hasAnyPhoto ? `fotos/${pieceFotoDirName}` : 'Sin fotos',
+        ]
+          .map(csvCell)
+          .join(',')
+      );
+    }
+
+    fs.writeFileSync(path.join(workTmp, `resumen_propaganda_${stamp}.csv`), `\uFEFF${rows.join('\r\n')}`, 'utf8');
+    const zipPath = path.join(os.tmpdir(), `expediente_finanzas_${stamp}_${Date.now()}.zip`);
+    const psCmd = `Compress-Archive -Path '${workTmp}\\*' -DestinationPath '${zipPath}' -Force`;
+    execFile('powershell.exe', ['-NoProfile', '-Command', psCmd], (err) => {
+      try {
+        fs.rmSync(workTmp, { recursive: true, force: true });
+      } catch {
+        // ignorar
+      }
+      if (err || !fs.existsSync(zipPath)) {
+        resolve({ ok: false, error: err?.message || 'No se pudo generar ZIP' });
+      } else {
+        resolve({ ok: true, zipPath, filename: `expediente_finanzas_${stamp}.zip` });
+      }
+    });
+  });
+}
+
 function sendJson(req, res, status, data) {
+  const jsonBuf = Buffer.from(JSON.stringify(data), 'utf8');
+  const acceptEnc = String(req.headers['accept-encoding'] || '');
+  if (jsonBuf.length > 1024 && acceptEnc.includes('gzip')) {
+    const gz = zlib.gzipSync(jsonBuf);
+    res.writeHead(status, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Encoding': 'gzip',
+      'Vary': 'Origin, Accept-Encoding',
+      ...corsHeaders(req),
+    });
+    res.end(gz);
+    return;
+  }
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     ...corsHeaders(req),
   });
-  res.end(JSON.stringify(data));
+  res.end(jsonBuf);
 }
 
 function extractToken(req, url) {
@@ -572,6 +763,68 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       sendJson(req, res, 400, { error: String(err) });
     }
+    return;
+  }
+
+  // Configuración electoral global (fecha jornada, veda, retiro automático)
+  if (url.pathname === '/api/config' && req.method === 'GET') {
+    sendJson(req, res, 200, db.config || DEFAULT_CONFIG);
+    return;
+  }
+
+  if (url.pathname === '/api/config' && req.method === 'POST') {
+    if (authUser.role !== 'admin' && authUser.role !== 'coordinacion') {
+      sendJson(req, res, 403, { error: 'Solo administrador o coordinación pueden editar la etapa electoral.' });
+      return;
+    }
+    try {
+      const incoming = await readJsonBody(req);
+      db.config = { ...(db.config || DEFAULT_CONFIG), ...incoming };
+      saveDb();
+      broadcast('config', db.config);
+      sendJson(req, res, 200, db.config);
+    } catch (err) {
+      sendJson(req, res, 400, { error: String(err) });
+    }
+    return;
+  }
+
+  // Limpieza manual de fotos huérfanas (solo admin)
+  if (url.pathname === '/api/cleanup-orphans' && req.method === 'POST') {
+    if (authUser.role !== 'admin') {
+      sendJson(req, res, 403, { error: 'Acceso solo para administrador.' });
+      return;
+    }
+    const result = cleanupOrphanPhotos();
+    sendJson(req, res, 200, result);
+    return;
+  }
+
+  // Exportación ZIP completo para Finanzas (admin o coordinación)
+  if (url.pathname === '/api/export/finanzas-zip' && req.method === 'GET') {
+    if (authUser.role !== 'admin' && authUser.role !== 'coordinacion') {
+      sendJson(req, res, 403, { error: 'No autorizado.' });
+      return;
+    }
+    const result = await createFinanzasZip();
+    if (!result.ok) {
+      sendJson(req, res, 500, { error: result.error });
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/zip',
+      'Content-Disposition': `attachment; filename="${result.filename}"`,
+      ...corsHeaders(req),
+    });
+    const stream = fs.createReadStream(result.zipPath);
+    stream.on('close', () => {
+      try {
+        fs.unlinkSync(result.zipPath);
+      } catch {
+        // ignorar
+      }
+    });
+    stream.pipe(res);
     return;
   }
 

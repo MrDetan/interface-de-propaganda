@@ -1,4 +1,5 @@
 import type {
+  CampaignConfig,
   ElectoralStage,
   LocationCategory,
   PieceStatus,
@@ -187,5 +188,40 @@ export function getRemovalCountdown(electionDateStr: string): {
     deadlineDate: deadline.toISOString().slice(0, 10),
     isPostElection: daysSinceElection >= 0,
     isOverdue: daysLeftToRemove < 0,
+  };
+}
+
+/** Calcula etapa efectiva y alertas automáticas según fecha de Jornada Electoral */
+export function getElectoralStatus(config: CampaignConfig): {
+  effectiveStage: ElectoralStage;
+  daysToElection: number;
+  isVeda: boolean;
+  isPostElection: boolean;
+  daysLeftToRemove: number;
+  deadlineDate: string;
+  isOverdue: boolean;
+} {
+  const countdown = getRemovalCountdown(config.electionDate);
+  const daysToElection = -countdown.daysSinceElection;
+  const vedaDays = config.vedaDaysBefore ?? 3;
+  const auto = config.autoStage !== false;
+
+  let effectiveStage: ElectoralStage = config.currentStage;
+  if (auto) {
+    if (countdown.isPostElection) {
+      effectiveStage = 'retiro';
+    } else if (daysToElection > 0 && daysToElection <= vedaDays) {
+      effectiveStage = 'veda';
+    }
+  }
+
+  return {
+    effectiveStage,
+    daysToElection,
+    isVeda: effectiveStage === 'veda',
+    isPostElection: countdown.isPostElection,
+    daysLeftToRemove: countdown.daysLeftToRemove,
+    deadlineDate: countdown.deadlineDate,
+    isOverdue: countdown.isOverdue,
   };
 }

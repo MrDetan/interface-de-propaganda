@@ -114,6 +114,9 @@ export interface CampaignConfig {
   coalitionOrParty: string;
   currentStage: ElectoralStage;
   electionDate: string; // YYYY-MM-DD (jornada electoral)
+  vedaDaysBefore?: number;
+  retiroDaysAfter?: number;
+  autoStage?: boolean;
   assignedBudgetMxn: number;
   spendingCapMxn: number; // Tope de gastos INE
 }
