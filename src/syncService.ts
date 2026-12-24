@@ -1,19 +1,14 @@
 import type { PropagandaPiece, SupportTicket, UserPresence } from './types';
 
 const SERVER_URL_KEY = 'pc_server_url_v1';
+const DISCOVERY_GIST_URL =
+  'https://gist.githubusercontent.com/MrDetan/06c05ae97551ae8bead964a16730e223/raw/server.json';
 
 export function getServerUrl(): string {
   if (typeof window !== 'undefined') {
-    const params = new URLSearchParams(window.location.search);
-    const fromParam = params.get('server')?.trim();
-    if (fromParam) {
-      const clean = fromParam.replace(/\/+$/, '');
-      localStorage.setItem(SERVER_URL_KEY, clean);
-      params.delete('server');
-      const nextQuery = params.toString();
-      const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
-      window.history.replaceState({}, '', nextUrl);
-      return clean;
+    const host = window.location.hostname;
+    if (host === 'localhost' || host === '127.0.0.1') {
+      return 'http://localhost:3001';
     }
   }
   const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(SERVER_URL_KEY) : null;
@@ -24,6 +19,29 @@ export function getServerUrl(): string {
 export function setServerUrl(url: string): void {
   if (typeof localStorage === 'undefined') return;
   localStorage.setItem(SERVER_URL_KEY, url.trim().replace(/\/+$/, ''));
+}
+
+/** Obtiene automáticamente la dirección activa del servidor PC desde el Gist */
+export async function resolveActiveServerUrl(): Promise<string> {
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname;
+    if (host === 'localhost' || host === '127.0.0.1') {
+      return 'http://localhost:3001';
+    }
+  }
+  try {
+    const res = await fetch(`${DISCOVERY_GIST_URL}?t=${Date.now()}`, { cache: 'no-store' });
+    if (res.ok) {
+      const data = (await res.json()) as { serverUrl?: string };
+      if (data.serverUrl?.trim()) {
+        setServerUrl(data.serverUrl);
+        return getServerUrl();
+      }
+    }
+  } catch {
+    // Usar última dirección guardada si no hay red
+  }
+  return getServerUrl();
 }
 
 export function isServerConfigured(): boolean {

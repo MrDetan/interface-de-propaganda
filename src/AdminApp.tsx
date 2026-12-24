@@ -23,9 +23,8 @@ import {
   fetchRemotePieces,
   fetchRemoteTickets,
   fetchRemoteUsers,
-  getServerUrl,
   isServerConfigured,
-  setServerUrl,
+  resolveActiveServerUrl,
   subscribeToServerEvents,
 } from './syncService';
 import type { PropagandaPiece, SupportTicket, UserPresence } from './types';
@@ -49,11 +48,11 @@ export function AdminApp() {
   const [refreshing, setRefreshing] = useState(false);
   const [query, setQuery] = useState('');
   const [selectedPiece, setSelectedPiece] = useState<PropagandaPiece | null>(null);
-  const [serverInput, setServerInput] = useState(() => getServerUrl());
 
   const loadAll = useCallback(async () => {
     if (!isServerConfigured()) return;
     setRefreshing(true);
+    await resolveActiveServerUrl();
     const [p, u, t] = await Promise.all([
       fetchRemotePieces(),
       fetchRemoteUsers(),
@@ -68,32 +67,34 @@ export function AdminApp() {
 
   useEffect(() => {
     if (!auth) return;
-    if (isServerConfigured()) {
-      void Promise.all([
-        fetchRemotePieces(),
-        fetchRemoteUsers(),
-        fetchRemoteTickets(),
-      ]).then(([p, u, t]) => {
-        if (p) setPieces(p);
-        if (u) setUsers(u);
-        if (t) setTickets(t);
-        setLastSync(new Date().toLocaleTimeString('es-MX'));
+    let unsubscribe = () => {};
+    void resolveActiveServerUrl().then(() => {
+      if (isServerConfigured()) {
+        void Promise.all([
+          fetchRemotePieces(),
+          fetchRemoteUsers(),
+          fetchRemoteTickets(),
+        ]).then(([p, u, t]) => {
+          if (p) setPieces(p);
+          if (u) setUsers(u);
+          if (t) setTickets(t);
+          setLastSync(new Date().toLocaleTimeString('es-MX'));
+        });
+      }
+      unsubscribe = subscribeToServerEvents({
+        onPieces: (p) => {
+          setPieces(p);
+          setLastSync(new Date().toLocaleTimeString('es-MX'));
+        },
+        onUsers: (u) => {
+          setUsers(u);
+          setLastSync(new Date().toLocaleTimeString('es-MX'));
+        },
+        onTickets: (t) => {
+          setTickets(t);
+          setLastSync(new Date().toLocaleTimeString('es-MX'));
+        },
       });
-    }
-
-    const unsubscribe = subscribeToServerEvents({
-      onPieces: (p) => {
-        setPieces(p);
-        setLastSync(new Date().toLocaleTimeString('es-MX'));
-      },
-      onUsers: (u) => {
-        setUsers(u);
-        setLastSync(new Date().toLocaleTimeString('es-MX'));
-      },
-      onTickets: (t) => {
-        setTickets(t);
-        setLastSync(new Date().toLocaleTimeString('es-MX'));
-      },
     });
 
     return () => {
@@ -357,23 +358,6 @@ export function AdminApp() {
             </span>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <input
-              className="input"
-              style={{ width: 220, minHeight: 36, fontSize: 12, padding: '4px 10px' }}
-              placeholder="http://localhost:3001"
-              value={serverInput}
-              onChange={(e) => setServerInput(e.target.value)}
-            />
-            <button
-              type="button"
-              className="btn btn-outline btn-sm"
-              onClick={() => {
-                setServerUrl(serverInput);
-                void loadAll();
-              }}
-            >
-              Conectar PC
-            </button>
             <button type="button" className="btn btn-outline btn-sm" onClick={handleExportCsv}>
               <Download size={15} /> Exportar CSV
             </button>

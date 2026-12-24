@@ -25,6 +25,7 @@ import { KEYS, idbSet, loadAllData } from './storage';
 import {
   fetchRemotePieces,
   isServerConfigured,
+  resolveActiveServerUrl,
   syncPendingPieces,
   upsertPieceToCloud,
   upsertUserPresence,
@@ -69,6 +70,7 @@ export function App() {
       setLoaded(true);
 
       if (navigator.onLine && isServerConfigured()) {
+        await resolveActiveServerUrl();
         const remote = await fetchRemotePieces();
         if (remote && remote.length > 0) {
           setPieces(remote);

@@ -4,11 +4,12 @@ Add-Type -AssemblyName System.Drawing
 $script:serverProc = $null
 $script:tunnelProc = $null
 $script:tunnelLog = Join-Path $env:TEMP "cloudflared_propaganda.log"
+$script:gistId = "06c05ae97551ae8bead964a16730e223"
 $workDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 $form = New-Object System.Windows.Forms.Form
-$form.Text = "Servidor Local + Tunel · Interface de Propaganda"
-$form.Size = New-Object System.Drawing.Size(430, 310)
+$form.Text = "Servidor Local · Interface de Propaganda"
+$form.Size = New-Object System.Drawing.Size(430, 300)
 $form.StartPosition = "CenterScreen"
 $form.FormBorderStyle = "FixedDialog"
 $form.MaximizeBox = $false
@@ -22,14 +23,14 @@ $lblStatus.Size = New-Object System.Drawing.Size(380, 28)
 $form.Controls.Add($lblStatus)
 
 $lblUrl = New-Object System.Windows.Forms.Label
-$lblUrl.Text = "Link directo listo para telefonos (auto-conecta):"
+$lblUrl.Text = "Enlace permanente de la app (siempre el mismo):"
 $lblUrl.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
 $lblUrl.Location = New-Object System.Drawing.Point(20, 56)
 $lblUrl.Size = New-Object System.Drawing.Size(380, 20)
 $form.Controls.Add($lblUrl)
 
 $txtUrl = New-Object System.Windows.Forms.TextBox
-$txtUrl.Text = "Apagado (enciende el servidor para generar enlace)"
+$txtUrl.Text = "https://mrdetan.github.io/interface-de-propaganda/"
 $txtUrl.ReadOnly = $true
 $txtUrl.Font = New-Object System.Drawing.Font("Segoe UI", 9)
 $txtUrl.Location = New-Object System.Drawing.Point(20, 80)
@@ -38,17 +39,16 @@ $form.Controls.Add($txtUrl)
 
 $btnCopy = New-Object System.Windows.Forms.Button
 $btnCopy.Text = "Copiar"
-$btnCopy.Enabled = $false
 $btnCopy.Location = New-Object System.Drawing.Point(308, 79)
 $btnCopy.Size = New-Object System.Drawing.Size(90, 26)
 $form.Controls.Add($btnCopy)
 
 $lblInfo = New-Object System.Windows.Forms.Label
-$lblInfo.Text = "Local PC: http://localhost:3001`nDatos y fotos en: server\data\"
+$lblInfo.Text = "Auto-conexion: Esperando encendido...`nDatos y fotos en: server\data\"
 $lblInfo.Font = New-Object System.Drawing.Font("Segoe UI", 8.5)
 $lblInfo.ForeColor = [System.Drawing.Color]::DimGray
 $lblInfo.Location = New-Object System.Drawing.Point(20, 118)
-$lblInfo.Size = New-Object System.Drawing.Size(380, 36)
+$lblInfo.Size = New-Object System.Drawing.Size(380, 38)
 $form.Controls.Add($lblInfo)
 
 $btnStart = New-Object System.Windows.Forms.Button
@@ -79,18 +79,19 @@ $pollTimer.Add_Tick({
     $content = Get-Content $script:tunnelLog -Raw -ErrorAction SilentlyContinue
     if ($content -match 'https://[a-zA-Z0-9-]+\.trycloudflare\.com') {
       $tunnelUrl = $Matches[0]
-      $txtUrl.Text = "https://mrdetan.github.io/interface-de-propaganda/?server=$tunnelUrl"
-      $btnCopy.Enabled = $true
       $pollTimer.Stop()
+      $lblInfo.Text = "Publicando direccion automatica..."
+      $jsonFile = Join-Path $env:TEMP "server.json"
+      "{`"serverUrl`":`"$tunnelUrl`"}" | Out-File -FilePath $jsonFile -Encoding utf8 -NoNewline
+      Start-Process -FilePath "gh" -ArgumentList "gist edit $($script:gistId) `"$jsonFile`"" -NoNewWindow -Wait
+      $lblInfo.Text = "Auto-conexion lista: telefonos conectados automaticamente`nDatos y fotos en: server\data\"
     }
   }
 })
 
 $btnCopy.Add_Click({
-  if ($txtUrl.Text -like "https://*") {
-    [System.Windows.Forms.Clipboard]::SetText($txtUrl.Text)
-    [System.Windows.Forms.MessageBox]::Show("Enlace copiado: $($txtUrl.Text)", "Listo")
-  }
+  [System.Windows.Forms.Clipboard]::SetText($txtUrl.Text)
+  [System.Windows.Forms.MessageBox]::Show("Enlace copiado: $($txtUrl.Text)", "Listo")
 })
 
 $btnStart.Add_Click({
@@ -106,7 +107,7 @@ $btnStart.Add_Click({
     if (Test-Path $script:tunnelLog) { Remove-Item $script:tunnelLog -Force -ErrorAction SilentlyContinue }
     $cfCmd = Get-Command cloudflared -ErrorAction SilentlyContinue
     if ($null -ne $cfCmd) {
-      $txtUrl.Text = "Generando enlace seguro..."
+      $lblInfo.Text = "Iniciando tunel automatico..."
       $tPsi = New-Object System.Diagnostics.ProcessStartInfo
       $tPsi.FileName = "cmd.exe"
       $tPsi.Arguments = "/c cloudflared tunnel --url http://localhost:3001 > `"$($script:tunnelLog)`" 2>&1"
@@ -116,7 +117,7 @@ $btnStart.Add_Click({
       $script:tunnelProc = [System.Diagnostics.Process]::Start($tPsi)
       $pollTimer.Start()
     } else {
-      $txtUrl.Text = "cloudflared no encontrado (solo red local)"
+      $lblInfo.Text = "cloudflared no encontrado (solo red local http://localhost:3001)"
     }
 
     $lblStatus.Text = "Estado: ENCENDIDO"
@@ -142,8 +143,7 @@ $btnStop.Add_Click({
   Stop-All
   $lblStatus.Text = "Estado: APAGADO"
   $lblStatus.ForeColor = [System.Drawing.Color]::DarkRed
-  $txtUrl.Text = "Apagado (enciende el servidor para generar enlace)"
-  $btnCopy.Enabled = $false
+  $lblInfo.Text = "Auto-conexion: Servidor apagado`nDatos y fotos en: server\data\"
   $btnStart.Enabled = $true
   $btnStop.Enabled = $false
 })
