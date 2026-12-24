@@ -323,6 +323,22 @@ export async function saveRemoteConfig(
   return (await out.res.json()) as Partial<CampaignConfig>;
 }
 
+export async function openSupportWhatsApp(params: {
+  type: 'forgot' | 'support';
+  user?: string;
+  role?: string;
+}): Promise<boolean> {
+  const base = (await resolveActiveServerUrl()) || getServerUrl();
+  if (!base) return false;
+  const qs = new URLSearchParams({
+    type: params.type,
+    user: params.user || '',
+    role: params.role || '',
+  });
+  window.open(`${base}/api/support/whatsapp?${qs.toString()}`, '_blank', 'noopener,noreferrer');
+  return true;
+}
+
 export async function downloadFinanzasZip(
   scope: AuthScope = 'app'
 ): Promise<{ ok: boolean; error?: string }> {

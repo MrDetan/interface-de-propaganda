@@ -1,1 +1,1 @@
-export const SUPPORT_TECH_NUMBER = 'xxxxx';
+export const SUPPORT_CONTACT_NAME = 'Administrador';

@@ -15,9 +15,9 @@ import {
 } from 'lucide-react';
 import { ROLE_LABELS } from '../legalRules';
 import { KEYS, idbGet, idbSet } from '../storage';
-import { saveSupportTicketToCloud } from '../syncService';
+import { openSupportWhatsApp, saveSupportTicketToCloud } from '../syncService';
 import type { AppSession, SupportTicket, ThemeMode } from '../types';
-import { SUPPORT_TECH_NUMBER } from '../usersDb';
+import { SUPPORT_CONTACT_NAME } from '../usersDb';
 
 interface Props {
   session: AppSession;
@@ -77,10 +77,6 @@ export function SettingsTab({
     setTicketMsg('Ticket enviado correctamente al equipo de soporte.');
     setTimeout(() => setTicketMsg(''), 4000);
   };
-
-  const supportMsg = encodeURIComponent(
-    `Hola soporte técnico, soy ${session.userName} (${ROLE_LABELS[session.role]}). Necesito ayuda con la app.`
-  );
 
   return (
     <>
@@ -145,23 +141,28 @@ export function SettingsTab({
             <div className="card-title">
               <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <LifeBuoy size={18} color="var(--primary)" />
-                Soporte Técnico
+                {SUPPORT_CONTACT_NAME}
               </span>
             </div>
             <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 0, marginBottom: 10 }}>
-              Envía un mensaje directo al técnico o levanta un ticket si detectas alguna falla.
+              Envía un mensaje directo al {SUPPORT_CONTACT_NAME} o levanta un ticket si detectas
+              alguna falla.
             </p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <a
+              <button
+                type="button"
                 className="btn btn-primary btn-block"
-                href={`https://wa.me/${SUPPORT_TECH_NUMBER}?text=${supportMsg}`}
-                target="_blank"
-                rel="noreferrer"
-                style={{ textDecoration: 'none' }}
+                onClick={() =>
+                  void openSupportWhatsApp({
+                    type: 'support',
+                    user: session.userName,
+                    role: ROLE_LABELS[session.role],
+                  })
+                }
               >
                 <MessageCircle size={16} />
-                Mensaje directo a soporte ({SUPPORT_TECH_NUMBER})
-              </a>
+                Mensaje directo al {SUPPORT_CONTACT_NAME} (WhatsApp)
+              </button>
               <button
                 type="button"
                 className="btn btn-outline btn-block"

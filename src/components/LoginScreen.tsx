@@ -12,7 +12,8 @@ import {
 import { TYPE_LABELS } from '../legalRules';
 import { loginWithServer } from '../syncService';
 import type { AppSession, PropagandaType, UserRole } from '../types';
-import { SUPPORT_TECH_NUMBER } from '../usersDb';
+import { openSupportWhatsApp } from '../syncService';
+import { SUPPORT_CONTACT_NAME } from '../usersDb';
 import { InstallBanner } from './InstallBanner';
 
 export interface BasicUser {
@@ -246,10 +247,6 @@ export function LoginScreen({
     );
   }
 
-  const supportMsg = encodeURIComponent(
-    `Hola soporte técnico, olvidé mi contraseña de acceso (${campaignName}). Mi usuario es: ${username || '(sin especificar)'}.`
-  );
-
   return (
     <div className="app-shell" style={{ justifyContent: 'center', padding: 16, gap: 12 }}>
       <InstallBanner />
@@ -337,19 +334,17 @@ export function LoginScreen({
             style={{ marginTop: 10, flexDirection: 'column', gap: 8 }}
           >
             <div>
-              Para restablecer tu contraseña, envía un mensaje al técnico de soporte al número{' '}
-              <strong>{SUPPORT_TECH_NUMBER}</strong>.
+              Para restablecer tu contraseña, envía un mensaje por WhatsApp al{' '}
+              <strong>{SUPPORT_CONTACT_NAME}</strong>.
             </div>
-            <a
+            <button
+              type="button"
               className="btn btn-primary btn-sm btn-block"
-              href={`https://wa.me/${SUPPORT_TECH_NUMBER}?text=${supportMsg}`}
-              target="_blank"
-              rel="noreferrer"
-              style={{ textDecoration: 'none' }}
+              onClick={() => void openSupportWhatsApp({ type: 'forgot', user: username })}
             >
               <MessageCircle size={15} />
-              Enviar mensaje al técnico ({SUPPORT_TECH_NUMBER})
-            </a>
+              Enviar WhatsApp al {SUPPORT_CONTACT_NAME}
+            </button>
           </div>
         )}
       </div>

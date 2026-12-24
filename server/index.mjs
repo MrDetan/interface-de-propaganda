@@ -19,6 +19,7 @@ const EVIDENCIAS_DIR = path.join(DATA_DIR, 'evidencias');
 const BACKUP_DIR = path.join(PROPUESTAS_DIR, 'Respaldos_Propaganda');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const SECRET_FILE = path.join(DATA_DIR, '.secret');
+const SUPPORT_FILE = path.join(DATA_DIR, '.support.json');
 
 const ALLOWED_ORIGINS = new Set([
   'https://mrdetan.github.io',
@@ -525,9 +526,55 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const clientIp = String(req.headers['cf-connecting-ip'] || req.socket?.remoteAddress || 'unknown');
 
-  // Health mínimo (sin exponer rutas internas ni conteos)
+function loadSupportContact() {
+  try {
+    if (fs.existsSync(SUPPORT_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SUPPORT_FILE, 'utf8'));
+      const whatsapp = String(parsed.whatsapp || '').replace(/\D/g, '');
+      const name = String(parsed.name || 'Administrador').trim() || 'Administrador';
+      if (whatsapp) return { name, whatsapp };
+    }
+  } catch {
+    // ignorar
+  }
+  const envPhone = String(process.env.SUPPORT_WHATSAPP || '').replace(/\D/g, '');
+  return { name: 'Administrador', whatsapp: envPhone };
+}
+
+// Health mínimo (sin exponer rutas internas ni conteos)
   if (url.pathname === '/api/health' && req.method === 'GET') {
     sendJson(req, res, 200, { ok: true });
+    return;
+  }
+
+  // Redirección protegida a WhatsApp del Administrador (el número nunca se expone en el frontend)
+  if (url.pathname === '/api/support/whatsapp' && req.method === 'GET') {
+    if (isRateLimited(`wa:${clientIp}`)) {
+      res.writeHead(429, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Demasiadas solicitudes. Espera unos minutos.');
+      return;
+    }
+    recordFailedLogin(`wa:${clientIp}`);
+    const contact = loadSupportContact();
+    if (!contact.whatsapp) {
+      res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Contacto de soporte no configurado en el servidor.');
+      return;
+    }
+    const reqType = url.searchParams.get('type') === 'forgot' ? 'forgot' : 'support';
+    const userLabel = String(url.searchParams.get('user') || '(sin especificar)').slice(0, 60);
+    const roleLabel = String(url.searchParams.get('role') || '').slice(0, 30);
+    const msg =
+      reqType === 'forgot'
+        ? `Hola ${contact.name}, olvidé mi contraseña de acceso (Interface de propaganda). Mi usuario es: ${userLabel}.`
+        : `Hola ${contact.name}, soy ${userLabel}${roleLabel ? ` (${roleLabel})` : ''}. Necesito ayuda con la app.`;
+    const waUrl = `https://wa.me/${contact.whatsapp}?text=${encodeURIComponent(msg)}`;
+    res.writeHead(302, {
+      Location: waUrl,
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+    });
+    res.end();
     return;
   }
 
