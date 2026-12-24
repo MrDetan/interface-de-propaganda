@@ -1,68 +1,179 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3001);
+const MAX_BODY_BYTES = 12 * 1024 * 1024; // 12 MB máx por petición
+const TOKEN_TTL_MS = 16 * 60 * 60 * 1000; // 16 horas por jornada
 
-// Carpeta "Propuestas" del Escritorio (padre de la carpeta del proyecto)
+// Carpeta "Propuestas" del Escritorio
 const PROPUESTAS_DIR = path.resolve(__dirname, '..', '..');
 const DATA_DIR = path.join(PROPUESTAS_DIR, 'BaseDatos_Propaganda');
 const EVIDENCIAS_DIR = path.join(DATA_DIR, 'evidencias');
 const BACKUP_DIR = path.join(PROPUESTAS_DIR, 'Respaldos_Propaganda');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
+const SECRET_FILE = path.join(DATA_DIR, '.secret');
+
+const ALLOWED_ORIGINS = new Set([
+  'https://mrdetan.github.io',
+  'http://localhost:5173',
+  'http://localhost:3001',
+  'http://127.0.0.1:5173',
+  'http://127.0.0.1:3001',
+  'https://localhost',
+  'capacitor://localhost',
+]);
 
 fs.mkdirSync(EVIDENCIAS_DIR, { recursive: true });
 fs.mkdirSync(BACKUP_DIR, { recursive: true });
 
-const DEFAULT_ACCOUNTS = [
+// Clave secreta persistente para firmar tokens HMAC-SHA256
+function loadOrCreateSecret() {
+  if (fs.existsSync(SECRET_FILE)) {
+    const existing = fs.readFileSync(SECRET_FILE, 'utf8').trim();
+    if (existing.length >= 32) return existing;
+  }
+  const secret = crypto.randomBytes(32).toString('hex');
+  fs.writeFileSync(SECRET_FILE, secret, { encoding: 'utf8', mode: 0o600 });
+  return secret;
+}
+
+const SIGNING_SECRET = loadOrCreateSecret();
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password, storedHash) {
+  if (!storedHash || !storedHash.includes(':')) return false;
+  const [salt, keyHex] = storedHash.split(':');
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  const derivedBuf = crypto.scryptSync(String(password), salt, 64);
+  if (keyBuf.length !== derivedBuf.length) return false;
+  return crypto.timingSafeEqual(keyBuf, derivedBuf);
+}
+
+function signToken(payload) {
+  const data = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', SIGNING_SECRET).update(data).digest('base64url');
+  return `${data}.${sig}`;
+}
+
+function verifyToken(token) {
+  if (!token || !token.includes('.')) return null;
+  const [data, sig] = token.split('.');
+  const expected = crypto.createHmac('sha256', SIGNING_SECRET).update(data).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(data, 'base64url').toString('utf8'));
+    if (!payload.exp || Date.now() > payload.exp) return null;
+    // Verificar que la cuenta no haya sido eliminada (revocación inmediata)
+    const exists = db.accounts.some((a) => a.id === payload.sub && a.username === payload.username);
+    if (!exists) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+const DEFAULT_RAW_ACCOUNTS = [
+  { id: 'u-admin', username: 'admin', password: 'admin2027', fullName: 'Administrador General', role: 'admin' },
   { id: 'u-0', username: 'a', password: '1', fullName: 'Brigadista Campo', role: 'brigadista' },
-  {
-    id: 'u-2',
-    username: 'coordinacion',
-    password: '2027',
-    fullName: 'Lic. Ana Sofía (Coordinación)',
-    role: 'coordinacion',
-  },
+  { id: 'u-2', username: 'coordinacion', password: '2027', fullName: 'Lic. Ana Sofía (Coordinación)', role: 'coordinacion' },
 ];
 
-// Migrar datos previos de server/data si existían y BaseDatos_Propaganda está vacía
-const legacyDb = path.join(__dirname, 'data', 'db.json');
-if (!fs.existsSync(DB_FILE) && fs.existsSync(legacyDb)) {
-  try {
-    fs.copyFileSync(legacyDb, DB_FILE);
-  } catch {
-    // ignore migration error
+function sanitizeAccountForClient(acc) {
+  return {
+    id: acc.id,
+    username: acc.username,
+    fullName: acc.fullName,
+    role: acc.role,
+  };
+}
+
+function migrateAccounts(accounts) {
+  let changed = false;
+  const list = Array.isArray(accounts) && accounts.length > 0 ? accounts : DEFAULT_RAW_ACCOUNTS;
+  const migrated = list.map((a) => {
+    if (a.passwordHash && !a.password) return a;
+    changed = true;
+    const { password, ...rest } = a;
+    return {
+      ...rest,
+      passwordHash: a.passwordHash || hashPassword(password ?? '2027'),
+    };
+  });
+  if (!migrated.some((a) => a.role === 'admin')) {
+    changed = true;
+    migrated.unshift({
+      id: 'u-admin',
+      username: 'admin',
+      fullName: 'Administrador General',
+      role: 'admin',
+      passwordHash: hashPassword('admin2027'),
+    });
   }
+  return { migrated, changed };
 }
 
 function loadDb() {
   if (!fs.existsSync(DB_FILE)) {
-    const initial = { pieces: [], users: [], tickets: [], accounts: DEFAULT_ACCOUNTS };
+    const { migrated } = migrateAccounts(DEFAULT_RAW_ACCOUNTS);
+    const initial = { pieces: [], users: [], tickets: [], accounts: migrated };
     fs.writeFileSync(DB_FILE, JSON.stringify(initial, null, 2), 'utf8');
     return initial;
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-    return {
+    const { migrated, changed } = migrateAccounts(parsed.accounts);
+    const loaded = {
       pieces: Array.isArray(parsed.pieces) ? parsed.pieces : [],
       users: Array.isArray(parsed.users) ? parsed.users : [],
       tickets: Array.isArray(parsed.tickets) ? parsed.tickets : [],
-      accounts:
-        Array.isArray(parsed.accounts) && parsed.accounts.length > 0
-          ? parsed.accounts
-          : DEFAULT_ACCOUNTS,
+      accounts: migrated,
     };
+    if (changed) {
+      fs.writeFileSync(DB_FILE, JSON.stringify(loaded, null, 2), 'utf8');
+    }
+    return loaded;
   } catch {
-    return { pieces: [], users: [], tickets: [], accounts: DEFAULT_ACCOUNTS };
+    const { migrated } = migrateAccounts(DEFAULT_RAW_ACCOUNTS);
+    return { pieces: [], users: [], tickets: [], accounts: migrated };
   }
 }
 
 let db = loadDb();
 let lastBackupDate = '';
-const sseClients = new Set();
+const sseClients = new Set(); // { res, role }
+
+// Rate limiting para login (máx 10 intentos fallidos por IP cada 15 min)
+const loginAttempts = new Map();
+function isRateLimited(ip) {
+  const now = Date.now();
+  const rec = loginAttempts.get(ip);
+  if (!rec || now > rec.resetAt) return false;
+  return rec.count >= 10;
+}
+function recordFailedLogin(ip) {
+  const now = Date.now();
+  const rec = loginAttempts.get(ip);
+  if (!rec || now > rec.resetAt) {
+    loginAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+  } else {
+    rec.count += 1;
+  }
+}
+function clearFailedLogin(ip) {
+  loginAttempts.delete(ip);
+}
 
 function saveDb() {
   const tmp = `${DB_FILE}.tmp`;
@@ -79,15 +190,39 @@ function getLiveUsers() {
   });
 }
 
-function broadcast(event, payload) {
+function broadcast(event, payload, rolesAllowed = null) {
   const msg = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
-  for (const res of sseClients) {
+  for (const client of sseClients) {
+    if (rolesAllowed && !rolesAllowed.includes(client.role)) continue;
     try {
-      res.write(msg);
+      client.res.write(msg);
     } catch {
-      sseClients.delete(res);
+      sseClients.delete(client);
     }
   }
+}
+
+function mergePiece(existing, incoming) {
+  const photoMap = new Map();
+  for (const ph of existing.photos || []) photoMap.set(ph.id, ph);
+  for (const ph of incoming.photos || []) photoMap.set(ph.id, ph);
+
+  const histMap = new Map();
+  for (const h of existing.history || []) histMap.set(h.id, h);
+  for (const h of incoming.history || []) histMap.set(h.id, h);
+  const mergedHistory = Array.from(histMap.values()).sort((a, b) =>
+    String(b.timestamp || '').localeCompare(String(a.timestamp || ''))
+  );
+
+  return {
+    ...existing,
+    ...incoming,
+    photos: Array.from(photoMap.values()),
+    history: mergedHistory,
+    permitPhotoUrl: incoming.permitPhotoUrl || existing.permitPhotoUrl,
+    permitAttached: Boolean(incoming.permitAttached || existing.permitAttached),
+    pendingSync: false,
+  };
 }
 
 function createZipBackup() {
@@ -106,7 +241,7 @@ function createZipBackup() {
   });
 }
 
-// Programador automático diario a las 9:00 PM (21:00 hora local)
+// Programador automático diario a las 9:00 PM
 setInterval(() => {
   const now = new Date();
   const today = now.toISOString().slice(0, 10);
@@ -122,24 +257,30 @@ function savePhotoIfDataUrl(pieceId, photoId, dataUrl) {
   if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
     return dataUrl;
   }
-  const match = dataUrl.match(/^data:image\/([a-zA-Z0-9+]+);base64,(.+)$/);
+  const match = dataUrl.match(/^data:image\/(jpeg|jpg|png|webp);base64,(.+)$/i);
   if (!match) return dataUrl;
-  const ext = match[1].includes('png') ? 'png' : 'jpg';
-  const pieceDir = path.join(EVIDENCIAS_DIR, pieceId);
+  const ext = match[1].toLowerCase() === 'png' ? 'png' : 'jpg';
+  const safePieceId = String(pieceId).replace(/[^a-zA-Z0-9_-]/g, '');
+  const safePhotoId = String(photoId).replace(/[^a-zA-Z0-9_-]/g, '');
+  const pieceDir = path.join(EVIDENCIAS_DIR, safePieceId);
   fs.mkdirSync(pieceDir, { recursive: true });
-  const filePath = path.join(pieceDir, `${photoId}.${ext}`);
+  const filePath = path.join(pieceDir, `${safePhotoId}.${ext}`);
   fs.writeFileSync(filePath, Buffer.from(match[2], 'base64'));
-  return `/evidencias/${pieceId}/${photoId}.${ext}`;
+  return `/evidencias/${safePieceId}/${safePhotoId}.${ext}`;
 }
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     let raw = '';
+    let size = 0;
     req.on('data', (chunk) => {
-      raw += chunk;
-      if (raw.length > 50 * 1024 * 1024) {
-        reject(new Error('Payload demasiado grande'));
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        reject(new Error('Archivo o petición demasiado grande (máx 12 MB)'));
+        req.destroy();
+        return;
       }
+      raw += chunk;
     });
     req.on('end', () => {
       try {
@@ -152,74 +293,134 @@ function readJsonBody(req) {
   });
 }
 
-function sendJson(res, status, data) {
+function corsHeaders(req) {
+  const origin = req.headers.origin;
+  const allowed = origin && ALLOWED_ORIGINS.has(origin) ? origin : 'https://mrdetan.github.io';
+  return {
+    'Access-Control-Allow-Origin': allowed,
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    Vary: 'Origin',
+  };
+}
+
+function sendJson(req, res, status, data) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    ...corsHeaders(req),
   });
   res.end(JSON.stringify(data));
 }
 
+function extractToken(req, url) {
+  const auth = req.headers.authorization;
+  if (auth && auth.startsWith('Bearer ')) return auth.slice(7).trim();
+  const qToken = url.searchParams.get('token');
+  return qToken ? qToken.trim() : null;
+}
+
+function isLocalhostReq(req) {
+  const addr = req.socket?.remoteAddress || '';
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
 const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
-    });
+    res.writeHead(204, corsHeaders(req));
     res.end();
     return;
   }
 
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  const clientIp = String(req.headers['cf-connecting-ip'] || req.socket?.remoteAddress || 'unknown');
 
+  // Health mínimo (sin exponer rutas internas ni conteos)
   if (url.pathname === '/api/health' && req.method === 'GET') {
-    sendJson(res, 200, {
-      ok: true,
-      mode: 'local-pc',
-      dataDir: DATA_DIR,
-      backupDir: BACKUP_DIR,
-      pieces: db.pieces.length,
-      users: getLiveUsers().filter((u) => u.isOnline).length,
-    });
+    sendJson(req, res, 200, { ok: true });
     return;
   }
 
+  // Login autenticado con hash scrypt + rate-limiting
+  if (url.pathname === '/api/auth/login' && req.method === 'POST') {
+    if (isRateLimited(clientIp)) {
+      sendJson(req, res, 429, { error: 'Demasiados intentos fallidos. Espera 15 minutos.' });
+      return;
+    }
+    try {
+      const body = await readJsonBody(req);
+      const uname = String(body.username || '').trim().toLowerCase();
+      const pass = String(body.password || '');
+      const acc = db.accounts.find((a) => a.username.toLowerCase() === uname);
+      if (!acc || !verifyPassword(pass, acc.passwordHash)) {
+        recordFailedLogin(clientIp);
+        sendJson(req, res, 401, { error: 'Usuario o contraseña incorrectos.' });
+        return;
+      }
+      clearFailedLogin(clientIp);
+      const token = signToken({
+        sub: acc.id,
+        username: acc.username,
+        fullName: acc.fullName,
+        role: acc.role,
+        exp: Date.now() + TOKEN_TTL_MS,
+      });
+      sendJson(req, res, 200, {
+        token,
+        user: sanitizeAccountForClient(acc),
+      });
+    } catch (err) {
+      sendJson(req, res, 400, { error: String(err) });
+    }
+    return;
+  }
+
+  // Permitir respaldo manual local desde ControlServidor.ps1 (solo localhost) o desde admin autenticado
   if (url.pathname === '/api/backup' && req.method === 'POST') {
+    const authUser = verifyToken(extractToken(req, url));
+    if (!isLocalhostReq(req) && authUser?.role !== 'admin') {
+      sendJson(req, res, 403, { error: 'Solo administrador puede generar respaldos.' });
+      return;
+    }
     const result = await createZipBackup();
-    sendJson(res, result.ok ? 200 : 500, result);
+    sendJson(req, res, result.ok ? 200 : 500, result);
     return;
   }
 
-  // Stream SSE en tiempo real
+  // Todas las rutas siguientes exigen token válido
+  const authUser = verifyToken(extractToken(req, url));
+  if (!authUser) {
+    sendJson(req, res, 401, { error: 'Sesión inválida o expirada. Inicia sesión nuevamente.' });
+    return;
+  }
+
+  // Stream SSE en tiempo real (protegido por token)
   if (url.pathname === '/api/events' && req.method === 'GET') {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
-      'Access-Control-Allow-Origin': '*',
+      ...corsHeaders(req),
     });
     res.write('event: connected\ndata: {"ok":true}\n\n');
-    sseClients.add(res);
+    const client = { res, role: authUser.role };
+    sseClients.add(client);
     const keepAlive = setInterval(() => {
       try {
         res.write(': ping\n\n');
       } catch {
         clearInterval(keepAlive);
-        sseClients.delete(res);
+        sseClients.delete(client);
       }
     }, 15000);
     req.on('close', () => {
       clearInterval(keepAlive);
-      sseClients.delete(res);
+      sseClients.delete(client);
     });
     return;
   }
 
-  // Servir fotos guardadas en disco
+  // Servir fotos protegidas con token y validación de ruta
   if (url.pathname.startsWith('/evidencias/') && req.method === 'GET') {
     const rel = url.pathname.replace('/evidencias/', '');
     const safePath = path.normalize(path.join(EVIDENCIAS_DIR, rel));
@@ -231,57 +432,81 @@ const server = http.createServer(async (req, res) => {
     const ext = path.extname(safePath).toLowerCase();
     res.writeHead(200, {
       'Content-Type': ext === '.png' ? 'image/png' : 'image/jpeg',
-      'Access-Control-Allow-Origin': '*',
+      ...corsHeaders(req),
     });
     fs.createReadStream(safePath).pipe(res);
     return;
   }
 
-  // Cuentas de usuario (gestión desde Administrador)
+  // Gestión de cuentas: SOLO Administrador (nunca devuelve contraseñas)
   if (url.pathname === '/api/accounts' && req.method === 'GET') {
-    sendJson(res, 200, db.accounts);
+    if (authUser.role !== 'admin') {
+      sendJson(req, res, 403, { error: 'Acceso solo para administrador.' });
+      return;
+    }
+    sendJson(req, res, 200, db.accounts.map(sanitizeAccountForClient));
     return;
   }
 
   if (url.pathname === '/api/accounts' && req.method === 'POST') {
+    if (authUser.role !== 'admin') {
+      sendJson(req, res, 403, { error: 'Acceso solo para administrador.' });
+      return;
+    }
     try {
       const acc = await readJsonBody(req);
       if (!acc.username?.trim() || !acc.password?.trim() || !acc.fullName?.trim()) {
-        sendJson(res, 400, { error: 'Faltan datos de la cuenta' });
+        sendJson(req, res, 400, { error: 'Faltan datos de la cuenta.' });
         return;
       }
+      const uname = acc.username.trim().toLowerCase();
+      const idx = db.accounts.findIndex((a) => a.id === acc.id || a.username.toLowerCase() === uname);
+      const role =
+        acc.role === 'admin'
+          ? 'admin'
+          : acc.role === 'coordinacion'
+          ? 'coordinacion'
+          : 'brigadista';
+
       const cleanAcc = {
-        id: acc.id || `u-${Date.now()}`,
-        username: acc.username.trim().toLowerCase(),
-        password: String(acc.password),
+        id: idx >= 0 ? db.accounts[idx].id : acc.id || `u-${Date.now()}`,
+        username: uname,
         fullName: acc.fullName.trim(),
-        role: acc.role === 'coordinacion' ? 'coordinacion' : 'brigadista',
+        role,
+        passwordHash: hashPassword(String(acc.password)),
       };
-      const idx = db.accounts.findIndex(
-        (a) => a.id === cleanAcc.id || a.username.toLowerCase() === cleanAcc.username
-      );
       if (idx >= 0) db.accounts[idx] = cleanAcc;
       else db.accounts.push(cleanAcc);
       saveDb();
-      broadcast('accounts', db.accounts);
-      sendJson(res, 200, cleanAcc);
+      const sanitized = db.accounts.map(sanitizeAccountForClient);
+      broadcast('accounts', sanitized, ['admin']);
+      sendJson(req, res, 200, sanitizeAccountForClient(cleanAcc));
     } catch (err) {
-      sendJson(res, 400, { error: String(err) });
+      sendJson(req, res, 400, { error: String(err) });
     }
     return;
   }
 
   if (url.pathname.startsWith('/api/accounts/') && req.method === 'DELETE') {
+    if (authUser.role !== 'admin') {
+      sendJson(req, res, 403, { error: 'Acceso solo para administrador.' });
+      return;
+    }
     const id = url.pathname.replace('/api/accounts/', '');
+    if (id === authUser.sub) {
+      sendJson(req, res, 400, { error: 'No puedes eliminar tu propia cuenta de administrador.' });
+      return;
+    }
     db.accounts = db.accounts.filter((a) => a.id !== id);
     saveDb();
-    broadcast('accounts', db.accounts);
-    sendJson(res, 200, { ok: true });
+    broadcast('accounts', db.accounts.map(sanitizeAccountForClient), ['admin']);
+    sendJson(req, res, 200, { ok: true });
     return;
   }
 
+  // Piezas de propaganda (con merge inteligente para evitar sobrescritura simultánea)
   if (url.pathname === '/api/pieces' && req.method === 'GET') {
-    sendJson(res, 200, db.pieces);
+    sendJson(req, res, 200, db.pieces);
     return;
   }
 
@@ -298,71 +523,93 @@ const server = http.createServer(async (req, res) => {
         ? savePhotoIfDataUrl(incoming.id, 'permiso', incoming.permitPhotoUrl)
         : undefined;
 
-      const clean = {
+      const prepared = {
         ...incoming,
         photos,
         permitPhotoUrl,
         pendingSync: false,
       };
 
-      const idx = db.pieces.findIndex((p) => p.id === clean.id);
-      if (idx >= 0) db.pieces[idx] = clean;
-      else db.pieces.unshift(clean);
+      const idx = db.pieces.findIndex((p) => p.id === prepared.id);
+      const finalPiece = idx >= 0 ? mergePiece(db.pieces[idx], prepared) : prepared;
+      if (idx >= 0) db.pieces[idx] = finalPiece;
+      else db.pieces.unshift(finalPiece);
 
       saveDb();
       broadcast('pieces', db.pieces);
-      sendJson(res, 200, clean);
+      sendJson(req, res, 200, finalPiece);
     } catch (err) {
-      sendJson(res, 400, { error: String(err) });
+      sendJson(req, res, 400, { error: String(err) });
     }
     return;
   }
 
+  // Presencia de usuarios
   if (url.pathname === '/api/users' && req.method === 'GET') {
-    sendJson(res, 200, getLiveUsers());
+    if (authUser.role !== 'admin' && authUser.role !== 'coordinacion') {
+      sendJson(req, res, 403, { error: 'No autorizado.' });
+      return;
+    }
+    sendJson(req, res, 200, getLiveUsers());
     return;
   }
 
   if (url.pathname === '/api/users/presence' && req.method === 'POST') {
     try {
       const presence = await readJsonBody(req);
-      const idx = db.users.findIndex((u) => u.username === presence.username);
-      if (idx >= 0) db.users[idx] = presence;
-      else db.users.unshift(presence);
+      const safePresence = {
+        ...presence,
+        username: authUser.username,
+        fullName: authUser.fullName,
+        role: authUser.role,
+      };
+      const idx = db.users.findIndex((u) => u.username === safePresence.username);
+      if (idx >= 0) db.users[idx] = safePresence;
+      else db.users.unshift(safePresence);
       saveDb();
-      broadcast('users', getLiveUsers());
-      sendJson(res, 200, { ok: true });
+      broadcast('users', getLiveUsers(), ['admin', 'coordinacion']);
+      sendJson(req, res, 200, { ok: true });
     } catch (err) {
-      sendJson(res, 400, { error: String(err) });
+      sendJson(req, res, 400, { error: String(err) });
     }
     return;
   }
 
+  // Tickets de soporte
   if (url.pathname === '/api/tickets' && req.method === 'GET') {
-    sendJson(res, 200, db.tickets);
+    if (authUser.role !== 'admin' && authUser.role !== 'coordinacion') {
+      sendJson(req, res, 403, { error: 'No autorizado.' });
+      return;
+    }
+    sendJson(req, res, 200, db.tickets);
     return;
   }
 
   if (url.pathname === '/api/tickets' && req.method === 'POST') {
     try {
       const ticket = await readJsonBody(req);
-      const idx = db.tickets.findIndex((t) => t.id === ticket.id);
-      if (idx >= 0) db.tickets[idx] = ticket;
-      else db.tickets.unshift(ticket);
+      const safeTicket = {
+        ...ticket,
+        userName: authUser.fullName,
+        role: authUser.role,
+      };
+      const idx = db.tickets.findIndex((t) => t.id === safeTicket.id);
+      if (idx >= 0) db.tickets[idx] = safeTicket;
+      else db.tickets.unshift(safeTicket);
       saveDb();
-      broadcast('tickets', db.tickets);
-      sendJson(res, 200, { ok: true });
+      broadcast('tickets', db.tickets, ['admin', 'coordinacion']);
+      sendJson(req, res, 200, { ok: true });
     } catch (err) {
-      sendJson(res, 400, { error: String(err) });
+      sendJson(req, res, 400, { error: String(err) });
     }
     return;
   }
 
-  sendJson(res, 404, { error: 'Ruta no encontrada' });
+  sendJson(req, res, 404, { error: 'Ruta no encontrada' });
 });
 
 server.listen(PORT, () => {
-  console.log(`Servidor local sin limites activo en http://localhost:${PORT}`);
+  console.log(`Servidor seguro activo en http://localhost:${PORT}`);
   console.log(`Base de datos en: ${DATA_DIR}`);
   console.log(`Respaldos diarios 9:00 PM en: ${BACKUP_DIR}`);
 });

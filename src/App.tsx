@@ -23,8 +23,9 @@ import { ROLE_LABELS } from './legalRules';
 import { SEED_CONFIG, SEED_PIECES, SEED_SUPPLIERS } from './seedData';
 import { KEYS, idbSet, loadAllData } from './storage';
 import {
-  fetchRemoteAccounts,
+  clearAuthToken,
   fetchRemotePieces,
+  getAuthToken,
   getServerUrl,
   isServerConfigured,
   resolveActiveServerUrl,
@@ -38,16 +39,13 @@ import type {
   CampaignConfig,
   PropagandaPiece,
   ThemeMode,
-  UserAccount,
 } from './types';
-import { SEED_USERS } from './usersDb';
 
 type TabKey = 'inicio' | 'piezas' | 'mapa' | 'registrar' | 'danos' | 'fiscalizacion' | 'ajustes';
 
 export function App() {
   const [loaded, setLoaded] = useState(false);
   const [pieces, setPieces] = useState<PropagandaPiece[]>([]);
-  const [accounts, setAccounts] = useState<UserAccount[]>(SEED_USERS);
   const [config, setConfig] = useState<CampaignConfig>(SEED_CONFIG);
   const [session, setSession] = useState<AppSession | null>(null);
   const [tab, setTab] = useState<TabKey>('inicio');
@@ -78,16 +76,12 @@ export function App() {
       if (navigator.onLine && isServerConfigured()) {
         await resolveActiveServerUrl();
         setServerReady(true);
-        const [remote, remoteAccounts] = await Promise.all([
-          fetchRemotePieces(),
-          fetchRemoteAccounts(),
-        ]);
-        if (remote && remote.length > 0) {
-          setPieces(remote);
-          void idbSet(KEYS.PIECES, remote);
-        }
-        if (remoteAccounts && remoteAccounts.length > 0) {
-          setAccounts(remoteAccounts);
+        if (getAuthToken('app')) {
+          const remote = await fetchRemotePieces('app');
+          if (remote && remote.length > 0) {
+            setPieces(remote);
+            void idbSet(KEYS.PIECES, remote);
+          }
         }
       } else {
         setServerReady(true);
@@ -152,7 +146,8 @@ export function App() {
 
     const handlePageHide = () => {
       const base = getServerUrl();
-      if (!base || !navigator.sendBeacon) return;
+      const token = getAuthToken('app');
+      if (!base || !token || !navigator.sendBeacon) return;
       const payload = JSON.stringify({
         username: session.username ?? session.userName,
         fullName: session.userName,
@@ -163,7 +158,10 @@ export function App() {
         lastAction: 'Cerró la app',
         updatedAt: new Date().toISOString(),
       });
-      navigator.sendBeacon(`${base}/api/users/presence`, new Blob([payload], { type: 'text/plain' }));
+      navigator.sendBeacon(
+        `${base}/api/users/presence?token=${encodeURIComponent(token)}`,
+        new Blob([payload], { type: 'text/plain' })
+      );
     };
 
     sendHeartbeat();
@@ -218,6 +216,7 @@ export function App() {
         updatedAt: new Date().toISOString(),
       });
     }
+    clearAuthToken('app');
     setSession(null);
     void idbSet(KEYS.SESSION, null);
   };
@@ -295,12 +294,11 @@ export function App() {
     session.role === 'brigadista' &&
     (!session.activeMaterials || session.activeMaterials.length === 0);
 
-  if (!session?.authenticated || needsBrigadistaMaterial) {
+  if (!session?.authenticated || !getAuthToken('app') || needsBrigadistaMaterial) {
     const activeUserAccount = needsBrigadistaMaterial
-      ? accounts.find((u) => u.username === session.username) ?? {
+      ? {
           id: 'active',
           username: session.username ?? 'brigadista',
-          password: '',
           fullName: session.userName,
           role: session.role,
         }
@@ -309,7 +307,6 @@ export function App() {
     return (
       <LoginScreen
         campaignName={config.campaignName}
-        users={accounts}
         initialUser={activeUserAccount}
         onLogin={handleLogin}
         onFullLogout={handleLogout}

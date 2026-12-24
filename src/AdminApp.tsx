@@ -23,35 +23,35 @@ import { CountUp } from './components/MotionPrimitives';
 import { STATUS_LABELS, TYPE_LABELS, evaluateLegalCompliance } from './legalRules';
 import { SEED_PIECES } from './seedData';
 import {
+  clearAuthToken,
   deleteRemoteAccount,
   fetchRemoteAccounts,
   fetchRemotePieces,
   fetchRemoteTickets,
   fetchRemoteUsers,
+  getAuthToken,
   isServerConfigured,
+  loginWithServer,
   resolveActiveServerUrl,
   saveRemoteAccount,
   subscribeToServerEvents,
   triggerRemoteBackup,
 } from './syncService';
 import type { PropagandaPiece, SupportTicket, UserAccount, UserPresence, UserRole } from './types';
-import { SEED_USERS } from './usersDb';
 
 type AdminTab = 'resumen' | 'usuarios' | 'datos' | 'alertas';
 
-const ADMIN_USER = 'admin';
-const ADMIN_PASS = 'admin2027';
-
 export function AdminApp() {
-  const [auth, setAuth] = useState<boolean>(() => localStorage.getItem('admin_auth_v1') === '1');
-  const [userInput, setUserInput] = useState('admin');
-  const [passInput, setPassInput] = useState('admin2027');
+  const [auth, setAuth] = useState<boolean>(() => Boolean(getAuthToken('admin')));
+  const [userInput, setUserInput] = useState('');
+  const [passInput, setPassInput] = useState('');
+  const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState('');
 
   const [tab, setTab] = useState<AdminTab>('resumen');
   const [pieces, setPieces] = useState<PropagandaPiece[]>(SEED_PIECES);
   const [users, setUsers] = useState<UserPresence[]>([]);
-  const [accounts, setAccounts] = useState<UserAccount[]>(SEED_USERS);
+  const [accounts, setAccounts] = useState<Omit<UserAccount, 'password'>[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [lastSync, setLastSync] = useState('Al día');
   const [refreshing, setRefreshing] = useState(false);
@@ -70,10 +70,10 @@ export function AdminApp() {
     setRefreshing(true);
     await resolveActiveServerUrl();
     const [p, u, t, acc] = await Promise.all([
-      fetchRemotePieces(),
-      fetchRemoteUsers(),
-      fetchRemoteTickets(),
-      fetchRemoteAccounts(),
+      fetchRemotePieces('admin'),
+      fetchRemoteUsers('admin'),
+      fetchRemoteTickets('admin'),
+      fetchRemoteAccounts('admin'),
     ]);
     if (p) setPieces(p);
     if (u) setUsers(u);
@@ -91,10 +91,10 @@ export function AdminApp() {
     const pullAll = () => {
       if (!isServerConfigured()) return;
       void Promise.all([
-        fetchRemotePieces(),
-        fetchRemoteUsers(),
-        fetchRemoteTickets(),
-        fetchRemoteAccounts(),
+        fetchRemotePieces('admin'),
+        fetchRemoteUsers('admin'),
+        fetchRemoteTickets('admin'),
+        fetchRemoteAccounts('admin'),
       ]).then(([p, u, t, acc]) => {
         if (p) setPieces(p);
         if (u) setUsers(u);
@@ -106,24 +106,27 @@ export function AdminApp() {
 
     void resolveActiveServerUrl().then(() => {
       pullAll();
-      unsubscribe = subscribeToServerEvents({
-        onPieces: (p) => {
-          setPieces(p);
-          setLastSync(new Date().toLocaleTimeString('es-MX'));
+      unsubscribe = subscribeToServerEvents(
+        {
+          onPieces: (p) => {
+            setPieces(p);
+            setLastSync(new Date().toLocaleTimeString('es-MX'));
+          },
+          onUsers: (u) => {
+            setUsers(u);
+            setLastSync(new Date().toLocaleTimeString('es-MX'));
+          },
+          onTickets: (t) => {
+            setTickets(t);
+            setLastSync(new Date().toLocaleTimeString('es-MX'));
+          },
+          onAccounts: (acc) => {
+            setAccounts(acc);
+            setLastSync(new Date().toLocaleTimeString('es-MX'));
+          },
         },
-        onUsers: (u) => {
-          setUsers(u);
-          setLastSync(new Date().toLocaleTimeString('es-MX'));
-        },
-        onTickets: (t) => {
-          setTickets(t);
-          setLastSync(new Date().toLocaleTimeString('es-MX'));
-        },
-        onAccounts: (acc) => {
-          setAccounts(acc);
-          setLastSync(new Date().toLocaleTimeString('es-MX'));
-        },
-      });
+        'admin'
+      );
       timer = setInterval(pullAll, 5000);
     });
 
@@ -162,19 +165,31 @@ export function AdminApp() {
     setTimeout(() => setBackupMsg(''), 4000);
   };
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (userInput.trim().toLowerCase() === ADMIN_USER && passInput === ADMIN_PASS) {
-      localStorage.setItem('admin_auth_v1', '1');
-      setAuth(true);
-      setLoginError('');
-    } else {
-      setLoginError('Credenciales de administrador incorrectas.');
+    if (!userInput.trim() || !passInput) {
+      setLoginError('Ingresa usuario y contraseña de administrador.');
+      return;
     }
+    setLoginLoading(true);
+    setLoginError('');
+    const result = await loginWithServer(userInput.trim(), passInput, 'admin');
+    setLoginLoading(false);
+    if (!result.ok || !result.user) {
+      setLoginError(result.error || 'Credenciales incorrectas.');
+      return;
+    }
+    if (result.user.role !== 'admin') {
+      clearAuthToken('admin');
+      setLoginError('Esta cuenta no tiene permisos de Administrador.');
+      return;
+    }
+    setAuth(true);
+    setPassInput('');
   };
 
   const handleLogout = () => {
-    localStorage.removeItem('admin_auth_v1');
+    clearAuthToken('admin');
     setAuth(false);
   };
 
@@ -269,11 +284,13 @@ export function AdminApp() {
             </div>
           </div>
 
-          <form onSubmit={handleLogin}>
+          <form onSubmit={(e) => void handleLogin(e)}>
             <div className="field">
               <label>Usuario Administrador</label>
               <input
                 className="input"
+                autoComplete="username"
+                placeholder="admin"
                 value={userInput}
                 onChange={(e) => setUserInput(e.target.value)}
               />
@@ -283,6 +300,8 @@ export function AdminApp() {
               <input
                 className="input"
                 type="password"
+                autoComplete="current-password"
+                placeholder="Contraseña de administrador"
                 value={passInput}
                 onChange={(e) => setPassInput(e.target.value)}
               />
@@ -292,9 +311,9 @@ export function AdminApp() {
                 <span>{loginError}</span>
               </div>
             )}
-            <button type="submit" className="btn btn-primary btn-block">
+            <button type="submit" className="btn btn-primary btn-block" disabled={loginLoading}>
               <Lock size={16} />
-              Entrar al Monitor
+              {loginLoading ? 'Verificando...' : 'Entrar al Monitor'}
             </button>
           </form>
         </div>
@@ -655,8 +674,8 @@ export function AdminApp() {
                       <div>
                         <strong>{acc.fullName}</strong>
                         <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                          Usuario: <strong>{acc.username}</strong> · Clave: {acc.password} · Rol:{' '}
-                          {acc.role}
+                          Usuario: <strong>{acc.username}</strong> · Rol: {acc.role} · Clave
+                          cifrada (scrypt)
                         </div>
                       </div>
                       <button

@@ -1,8 +1,30 @@
 import type { PropagandaPiece, SupportTicket, UserAccount, UserPresence } from './types';
 
+export type AuthScope = 'app' | 'admin';
+
 const SERVER_URL_KEY = 'pc_server_url_v1';
+const TOKEN_KEYS: Record<AuthScope, string> = {
+  app: 'app_auth_token_v1',
+  admin: 'admin_auth_token_v1',
+};
+
 const DISCOVERY_GIST_URL =
   'https://gist.githubusercontent.com/MrDetan/06c05ae97551ae8bead964a16730e223/raw/server.json';
+
+export function getAuthToken(scope: AuthScope = 'app'): string | null {
+  if (typeof localStorage === 'undefined') return null;
+  return localStorage.getItem(TOKEN_KEYS[scope]);
+}
+
+export function setAuthToken(token: string, scope: AuthScope = 'app'): void {
+  if (typeof localStorage === 'undefined') return;
+  localStorage.setItem(TOKEN_KEYS[scope], token);
+}
+
+export function clearAuthToken(scope: AuthScope = 'app'): void {
+  if (typeof localStorage === 'undefined') return;
+  localStorage.removeItem(TOKEN_KEYS[scope]);
+}
 
 export function getServerUrl(): string {
   if (typeof window !== 'undefined') {
@@ -19,6 +41,10 @@ export function getServerUrl(): string {
 export function setServerUrl(url: string): void {
   if (typeof localStorage === 'undefined') return;
   localStorage.setItem(SERVER_URL_KEY, url.trim().replace(/\/+$/, ''));
+}
+
+export function isServerConfigured(): boolean {
+  return Boolean(getServerUrl());
 }
 
 /** Obtiene automáticamente la dirección activa del servidor PC desde el Gist */
@@ -44,12 +70,13 @@ export async function resolveActiveServerUrl(): Promise<string> {
   return getServerUrl();
 }
 
-export function isServerConfigured(): boolean {
-  return Boolean(getServerUrl());
-}
-
-function hydratePhotos(piece: PropagandaPiece, baseUrl: string): PropagandaPiece {
-  const fix = (url?: string) => (url && url.startsWith('/evidencias/') ? `${baseUrl}${url}` : url);
+function hydratePhotos(piece: PropagandaPiece, baseUrl: string, scope: AuthScope): PropagandaPiece {
+  const token = getAuthToken(scope);
+  const fix = (url?: string) => {
+    if (!url || !url.startsWith('/evidencias/')) return url;
+    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+    return `${baseUrl}${url}${qs}`;
+  };
   return {
     ...piece,
     permitPhotoUrl: fix(piece.permitPhotoUrl),
@@ -62,52 +89,113 @@ function hydratePhotos(piece: PropagandaPiece, baseUrl: string): PropagandaPiece
 
 async function fetchWithAutoDiscovery(
   path: string,
-  init?: RequestInit
+  init?: RequestInit,
+  scope: AuthScope = 'app'
 ): Promise<{ res: Response; base: string } | null> {
+  const token = getAuthToken(scope);
+  const headers = new Headers(init?.headers);
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  const reqInit: RequestInit = { ...init, headers };
+
   const firstBase = getServerUrl();
   if (!firstBase) return null;
   try {
-    const res = await fetch(`${firstBase}${path}`, init);
-    if (res.ok) return { res, base: firstBase };
+    const res = await fetch(`${firstBase}${path}`, reqInit);
+    if (res.ok || res.status === 401 || res.status === 403 || res.status === 429) {
+      return { res, base: firstBase };
+    }
   } catch {
-    // Reintentar tras actualizar dirección desde Gist (por si la PC reinició el túnel)
+    // Reintentar tras actualizar dirección desde Gist
   }
+
   const refreshedBase = await resolveActiveServerUrl();
   if (!refreshedBase || refreshedBase === firstBase) return null;
   try {
-    const res2 = await fetch(`${refreshedBase}${path}`, init);
-    if (res2.ok) return { res: res2, base: refreshedBase };
+    const res2 = await fetch(`${refreshedBase}${path}`, reqInit);
+    return { res: res2, base: refreshedBase };
   } catch {
     return null;
   }
-  return null;
 }
 
-export async function upsertPieceToCloud(piece: PropagandaPiece): Promise<PropagandaPiece> {
-  const out = await fetchWithAutoDiscovery('/api/pieces', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(piece),
-  });
-  if (!out) return { ...piece, pendingSync: true };
+export interface LoginResult {
+  ok: boolean;
+  error?: string;
+  user?: {
+    id: string;
+    username: string;
+    fullName: string;
+    role: 'brigadista' | 'coordinacion' | 'admin';
+  };
+}
+
+export async function loginWithServer(
+  username: string,
+  password: string,
+  scope: AuthScope = 'app'
+): Promise<LoginResult> {
+  await resolveActiveServerUrl();
+  const out = await fetchWithAutoDiscovery(
+    '/api/auth/login',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    },
+    scope
+  );
+  if (!out) {
+    return {
+      ok: false,
+      error: 'No se pudo conectar con el servidor de la PC. Verifica que esté encendido.',
+    };
+  }
+  const body = (await out.res.json().catch(() => ({}))) as {
+    token?: string;
+    user?: LoginResult['user'];
+    error?: string;
+  };
+  if (!out.res.ok || !body.token || !body.user) {
+    return { ok: false, error: body.error || 'Usuario o contraseña incorrectos.' };
+  }
+  setAuthToken(body.token, scope);
+  return { ok: true, user: body.user };
+}
+
+export async function upsertPieceToCloud(
+  piece: PropagandaPiece,
+  scope: AuthScope = 'app'
+): Promise<PropagandaPiece> {
+  const out = await fetchWithAutoDiscovery(
+    '/api/pieces',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(piece),
+    },
+    scope
+  );
+  if (!out || !out.res.ok) return { ...piece, pendingSync: true };
   const saved = (await out.res.json()) as PropagandaPiece;
-  return hydratePhotos(saved, out.base);
+  return hydratePhotos(saved, out.base, scope);
 }
 
-export async function fetchRemotePieces(): Promise<PropagandaPiece[] | null> {
-  const out = await fetchWithAutoDiscovery('/api/pieces');
-  if (!out) return null;
+export async function fetchRemotePieces(scope: AuthScope = 'app'): Promise<PropagandaPiece[] | null> {
+  const out = await fetchWithAutoDiscovery('/api/pieces', undefined, scope);
+  if (!out || !out.res.ok) return null;
   const list = (await out.res.json()) as PropagandaPiece[];
-  return list.map((p) => hydratePhotos(p, out.base));
+  return list.map((p) => hydratePhotos(p, out.base, scope));
 }
 
-export async function syncPendingPieces(pieces: PropagandaPiece[]): Promise<PropagandaPiece[]> {
-  const base = getServerUrl();
-  if (!base) return pieces.map((p) => (p.pendingSync ? { ...p, pendingSync: false } : p));
+export async function syncPendingPieces(
+  pieces: PropagandaPiece[],
+  scope: AuthScope = 'app'
+): Promise<PropagandaPiece[]> {
+  if (!isServerConfigured()) return pieces;
   const result: PropagandaPiece[] = [];
   for (const p of pieces) {
     if (p.pendingSync) {
-      result.push(await upsertPieceToCloud(p));
+      result.push(await upsertPieceToCloud(p, scope));
     } else {
       result.push(p);
     }
@@ -115,95 +203,111 @@ export async function syncPendingPieces(pieces: PropagandaPiece[]): Promise<Prop
   return result;
 }
 
-export async function saveSupportTicketToCloud(ticket: SupportTicket): Promise<void> {
-  const base = getServerUrl();
-  if (!base) return;
-  try {
-    await fetch(`${base}/api/tickets`, {
+export async function saveSupportTicketToCloud(
+  ticket: SupportTicket,
+  scope: AuthScope = 'app'
+): Promise<void> {
+  await fetchWithAutoDiscovery(
+    '/api/tickets',
+    {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(ticket),
-    });
-  } catch {
-    // Se conserva localmente si el servidor PC está apagado
-  }
+    },
+    scope
+  );
 }
 
-export async function fetchRemoteTickets(): Promise<SupportTicket[] | null> {
-  const base = getServerUrl();
-  if (!base) return null;
-  try {
-    const res = await fetch(`${base}/api/tickets`);
-    if (!res.ok) return null;
-    return (await res.json()) as SupportTicket[];
-  } catch {
-    return null;
-  }
+export async function fetchRemoteTickets(scope: AuthScope = 'app'): Promise<SupportTicket[] | null> {
+  const out = await fetchWithAutoDiscovery('/api/tickets', undefined, scope);
+  if (!out || !out.res.ok) return null;
+  return (await out.res.json()) as SupportTicket[];
 }
 
-export async function upsertUserPresence(presence: UserPresence): Promise<void> {
-  const base = getServerUrl();
-  if (!base) return;
-  try {
-    await fetch(`${base}/api/users/presence`, {
+export async function upsertUserPresence(
+  presence: UserPresence,
+  scope: AuthScope = 'app'
+): Promise<void> {
+  await fetchWithAutoDiscovery(
+    '/api/users/presence',
+    {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(presence),
-    });
-  } catch {
-    // Ignorar si el servidor está apagado
-  }
+    },
+    scope
+  );
 }
 
-export async function fetchRemoteUsers(): Promise<UserPresence[] | null> {
-  const out = await fetchWithAutoDiscovery('/api/users');
-  if (!out) return null;
+export async function fetchRemoteUsers(scope: AuthScope = 'admin'): Promise<UserPresence[] | null> {
+  const out = await fetchWithAutoDiscovery('/api/users', undefined, scope);
+  if (!out || !out.res.ok) return null;
   return (await out.res.json()) as UserPresence[];
 }
 
-export async function fetchRemoteAccounts(): Promise<UserAccount[] | null> {
-  const out = await fetchWithAutoDiscovery('/api/accounts');
-  if (!out) return null;
-  return (await out.res.json()) as UserAccount[];
+export async function fetchRemoteAccounts(
+  scope: AuthScope = 'admin'
+): Promise<Omit<UserAccount, 'password'>[] | null> {
+  const out = await fetchWithAutoDiscovery('/api/accounts', undefined, scope);
+  if (!out || !out.res.ok) return null;
+  return (await out.res.json()) as Omit<UserAccount, 'password'>[];
 }
 
-export async function saveRemoteAccount(account: Omit<UserAccount, 'id'> & { id?: string }): Promise<UserAccount | null> {
-  const out = await fetchWithAutoDiscovery('/api/accounts', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(account),
-  });
-  if (!out) return null;
-  return (await out.res.json()) as UserAccount;
+export async function saveRemoteAccount(
+  account: Omit<UserAccount, 'id'> & { id?: string },
+  scope: AuthScope = 'admin'
+): Promise<Omit<UserAccount, 'password'> | null> {
+  const out = await fetchWithAutoDiscovery(
+    '/api/accounts',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(account),
+    },
+    scope
+  );
+  if (!out || !out.res.ok) return null;
+  return (await out.res.json()) as Omit<UserAccount, 'password'>;
 }
 
-export async function deleteRemoteAccount(id: string): Promise<boolean> {
-  const out = await fetchWithAutoDiscovery(`/api/accounts/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  });
-  return Boolean(out);
+export async function deleteRemoteAccount(
+  id: string,
+  scope: AuthScope = 'admin'
+): Promise<boolean> {
+  const out = await fetchWithAutoDiscovery(
+    `/api/accounts/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+    scope
+  );
+  return Boolean(out && out.res.ok);
 }
 
-export async function triggerRemoteBackup(): Promise<{ ok: boolean; file?: string; error?: string }> {
-  const out = await fetchWithAutoDiscovery('/api/backup', { method: 'POST' });
-  if (!out) return { ok: false, error: 'Servidor sin conexión' };
+export async function triggerRemoteBackup(
+  scope: AuthScope = 'admin'
+): Promise<{ ok: boolean; file?: string; error?: string }> {
+  const out = await fetchWithAutoDiscovery('/api/backup', { method: 'POST' }, scope);
+  if (!out || !out.res.ok) return { ok: false, error: 'Servidor sin conexión o no autorizado' };
   return (await out.res.json()) as { ok: boolean; file?: string; error?: string };
 }
 
-export function subscribeToServerEvents(handlers: {
-  onPieces?: (pieces: PropagandaPiece[]) => void;
-  onUsers?: (users: UserPresence[]) => void;
-  onTickets?: (tickets: SupportTicket[]) => void;
-  onAccounts?: (accounts: UserAccount[]) => void;
-}): () => void {
+export function subscribeToServerEvents(
+  handlers: {
+    onPieces?: (pieces: PropagandaPiece[]) => void;
+    onUsers?: (users: UserPresence[]) => void;
+    onTickets?: (tickets: SupportTicket[]) => void;
+    onAccounts?: (accounts: Omit<UserAccount, 'password'>[]) => void;
+  },
+  scope: AuthScope = 'app'
+): () => void {
   const base = getServerUrl();
-  if (!base || typeof EventSource === 'undefined') return () => {};
+  const token = getAuthToken(scope);
+  if (!base || !token || typeof EventSource === 'undefined') return () => {};
 
-  const es = new EventSource(`${base}/api/events`);
+  const es = new EventSource(`${base}/api/events?token=${encodeURIComponent(token)}`);
   es.addEventListener('pieces', (ev) => {
     try {
       const list = JSON.parse((ev as MessageEvent).data) as PropagandaPiece[];
-      handlers.onPieces?.(list.map((p) => hydratePhotos(p, base)));
+      handlers.onPieces?.(list.map((p) => hydratePhotos(p, base, scope)));
     } catch {
       // ignore parse error
     }
@@ -224,7 +328,7 @@ export function subscribeToServerEvents(handlers: {
   });
   es.addEventListener('accounts', (ev) => {
     try {
-      handlers.onAccounts?.(JSON.parse((ev as MessageEvent).data) as UserAccount[]);
+      handlers.onAccounts?.(JSON.parse((ev as MessageEvent).data) as Omit<UserAccount, 'password'>[]);
     } catch {
       // ignore
     }

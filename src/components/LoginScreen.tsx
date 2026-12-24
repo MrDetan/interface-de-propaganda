@@ -10,14 +10,21 @@ import {
   Square,
 } from 'lucide-react';
 import { TYPE_LABELS } from '../legalRules';
-import type { AppSession, PropagandaType, UserAccount } from '../types';
+import { loginWithServer } from '../syncService';
+import type { AppSession, PropagandaType, UserRole } from '../types';
 import { SUPPORT_TECH_NUMBER } from '../usersDb';
 import { InstallBanner } from './InstallBanner';
 
+export interface BasicUser {
+  id: string;
+  username: string;
+  fullName: string;
+  role: UserRole;
+}
+
 interface Props {
   campaignName: string;
-  users: UserAccount[];
-  initialUser?: UserAccount | null;
+  initialUser?: BasicUser | null;
   onLogin: (session: AppSession) => void;
   onFullLogout?: () => void;
 }
@@ -31,39 +38,59 @@ const BRIGADISTA_MATERIAL_OPTIONS: Array<{ type: PropagandaType; label: string; 
   { type: 'otro', label: 'Otro material', hint: 'Otro tipo de propaganda en campo' },
 ];
 
-export function LoginScreen({ campaignName, users, initialUser = null, onLogin, onFullLogout }: Props) {
+export function LoginScreen({
+  campaignName,
+  initialUser = null,
+  onLogin,
+  onFullLogout,
+}: Props) {
   const [step, setStep] = useState<'credentials' | 'material'>(
     initialUser ? 'material' : 'credentials'
   );
-  const [username, setUsername] = useState('a');
-  const [password, setPassword] = useState('1');
-  const [matchedUser, setMatchedUser] = useState<UserAccount | null>(initialUser);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [matchedUser, setMatchedUser] = useState<BasicUser | null>(initialUser);
   const [selectedMaterials, setSelectedMaterials] = useState<PropagandaType[]>(['lona']);
   const [volantesInitial, setVolantesInitial] = useState('500');
   const [error, setError] = useState('');
   const [showForgotHelp, setShowForgotHelp] = useState(false);
 
-  const handleCredentialsSubmit = (e: React.FormEvent) => {
+  const handleCredentialsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanUser = username.trim().toLowerCase();
-    const found = users.find(
-      (u) => u.username.toLowerCase() === cleanUser && u.password === password
-    );
-    if (!found) {
-      setError('Usuario o contraseña incorrectos.');
+    if (!username.trim() || !password) {
+      setError('Ingresa tu usuario y contraseña.');
       return;
     }
+    setLoading(true);
     setError('');
-    if (found.role === 'brigadista') {
-      setMatchedUser(found);
+    const result = await loginWithServer(username.trim(), password, 'app');
+    setLoading(false);
+
+    if (!result.ok || !result.user) {
+      setError(result.error || 'Usuario o contraseña incorrectos.');
+      return;
+    }
+
+    const mappedRole: UserRole =
+      result.user.role === 'brigadista' ? 'brigadista' : 'coordinacion';
+
+    if (mappedRole === 'brigadista') {
+      setMatchedUser({
+        id: result.user.id,
+        username: result.user.username,
+        fullName: result.user.fullName,
+        role: 'brigadista',
+      });
       setStep('material');
       return;
     }
+
     onLogin({
       authenticated: true,
-      role: found.role,
-      userName: found.fullName,
-      username: found.username,
+      role: 'coordinacion',
+      userName: result.user.fullName,
+      username: result.user.username,
       sessionStartedAt: new Date().toISOString(),
     });
   };
@@ -125,7 +152,7 @@ export function LoginScreen({ campaignName, users, initialUser = null, onLogin, 
               style={{
                 width: 42,
                 height: 42,
-                borderRadius: 12,
+                borderRadius: 10,
                 background: 'var(--primary-soft)',
                 color: 'var(--primary)',
                 display: 'grid',
@@ -157,7 +184,7 @@ export function LoginScreen({ campaignName, users, initialUser = null, onLogin, 
                   style={{
                     textAlign: 'left',
                     padding: '12px 14px',
-                    borderRadius: 12,
+                    borderRadius: 10,
                     border: active ? '2px solid var(--primary)' : '1px solid var(--border)',
                     background: active ? 'var(--primary-soft)' : 'var(--surface-muted)',
                     color: 'var(--text)',
@@ -220,7 +247,7 @@ export function LoginScreen({ campaignName, users, initialUser = null, onLogin, 
   }
 
   const supportMsg = encodeURIComponent(
-    `Hola soporte técnico, olvidé mi contraseña de acceso para la campaña (${campaignName}). Mi usuario es: ${username || '(sin especificar)'}.`
+    `Hola soporte técnico, olvidé mi contraseña de acceso (${campaignName}). Mi usuario es: ${username || '(sin especificar)'}.`
   );
 
   return (
@@ -232,7 +259,7 @@ export function LoginScreen({ campaignName, users, initialUser = null, onLogin, 
             style={{
               width: 44,
               height: 44,
-              borderRadius: 12,
+              borderRadius: 10,
               background: 'var(--primary-soft)',
               color: 'var(--primary)',
               display: 'grid',
@@ -243,24 +270,24 @@ export function LoginScreen({ campaignName, users, initialUser = null, onLogin, 
           </div>
           <div>
             <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--primary)' }}>
-              ACCESO PRIVADO DE CAMPAÑA
+              ACCESO PRIVADO
             </div>
             <h1 style={{ fontSize: 18, margin: 0 }}>{campaignName}</h1>
           </div>
         </div>
 
         <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 16 }}>
-          Inicia sesión con tu usuario y contraseña. El sistema asignará automáticamente tu rol y
-          permisos.
+          Inicia sesión con tu usuario y contraseña asignados por el Administrador.
         </p>
 
-        <form onSubmit={handleCredentialsSubmit}>
+        <form onSubmit={(e) => void handleCredentialsSubmit(e)}>
           <div className="field">
             <label>Usuario</label>
             <input
               className="input"
               autoCapitalize="none"
-              placeholder="Ej. a, coordinacion"
+              autoComplete="username"
+              placeholder="Ingresa tu usuario"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
             />
@@ -271,7 +298,8 @@ export function LoginScreen({ campaignName, users, initialUser = null, onLogin, 
             <input
               className="input"
               type="password"
-              placeholder="Contraseña (demo: 2027)"
+              autoComplete="current-password"
+              placeholder="Ingresa tu contraseña"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
@@ -283,9 +311,14 @@ export function LoginScreen({ campaignName, users, initialUser = null, onLogin, 
             </div>
           )}
 
-          <button type="submit" className="btn btn-primary btn-block" style={{ marginBottom: 10 }}>
+          <button
+            type="submit"
+            className="btn btn-primary btn-block"
+            style={{ marginBottom: 10 }}
+            disabled={loading}
+          >
             <Lock size={16} />
-            Iniciar sesión
+            {loading ? 'Verificando...' : 'Iniciar sesión'}
           </button>
         </form>
 
