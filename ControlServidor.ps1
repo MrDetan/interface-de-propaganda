@@ -109,7 +109,7 @@ $pollTimer.Interval = 400
 $pollTimer.Add_Tick({
   if (Test-Path $script:tunnelLog) {
     $content = Get-Content $script:tunnelLog -Raw -ErrorAction SilentlyContinue
-    if ($content -match 'https://[a-zA-Z0-9-]+\.trycloudflare\.com') {
+    if ($content -match 'https://[a-zA-Z0-9.-]+\.trycloudflare\.com') {
       $tunnelUrl = $Matches[0]
       $pollTimer.Stop()
       $lblInfo.Text = "Publicando direccion automatica..."
