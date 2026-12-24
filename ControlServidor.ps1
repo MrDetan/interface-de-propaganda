@@ -128,20 +128,27 @@ $btnCopy.Add_Click({
 
 $btnStart.Add_Click({
   if (-not (Test-ServerAlive)) {
+    Get-Process -Name "cloudflared" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    $startupClass = [wmiclass]"Win32_ProcessStartup"
+    $startupInfo = $startupClass.CreateInstance()
+    $startupInfo.ShowWindow = 0
+
     $nodeRes = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
       CommandLine = "node `"$workDir\server\index.mjs`""
       CurrentDirectory = $workDir
+      ProcessStartupInformation = $startupInfo
     }
     $serverPid = $nodeRes.ProcessId
 
     $tunnelPid = $null
-    if (Test-Path $script:tunnelLog) { Remove-Item $script:tunnelLog -Force -ErrorAction SilentlyContinue }
+    $script:tunnelLog = Join-Path $env:TEMP ("cloudflared_propaganda_" + (Get-Date -Format "yyyyMMddHHmmss") + ".log")
     $cfCmd = Get-Command cloudflared -ErrorAction SilentlyContinue
     if ($null -ne $cfCmd) {
       $lblInfo.Text = "Iniciando tunel automatico..."
       $cfRes = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
         CommandLine = "`"$($cfCmd.Source)`" tunnel --url http://localhost:3001 --logfile `"$($script:tunnelLog)`""
         CurrentDirectory = $workDir
+        ProcessStartupInformation = $startupInfo
       }
       $tunnelPid = $cfRes.ProcessId
       $pollTimer.Start()
