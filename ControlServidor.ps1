@@ -1,4 +1,4 @@
-Add-Type -AssemblyName System.Windows.Forms
+﻿Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
 $script:serverProc = $null
@@ -22,7 +22,7 @@ $lblStatus.Size = New-Object System.Drawing.Size(380, 28)
 $form.Controls.Add($lblStatus)
 
 $lblUrl = New-Object System.Windows.Forms.Label
-$lblUrl.Text = "Enlace para telefonos (pegable en Ajustes):"
+$lblUrl.Text = "Link directo listo para telefonos (auto-conecta):"
 $lblUrl.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
 $lblUrl.Location = New-Object System.Drawing.Point(20, 56)
 $lblUrl.Size = New-Object System.Drawing.Size(380, 20)
@@ -78,7 +78,8 @@ $pollTimer.Add_Tick({
   if (Test-Path $script:tunnelLog) {
     $content = Get-Content $script:tunnelLog -Raw -ErrorAction SilentlyContinue
     if ($content -match 'https://[a-zA-Z0-9-]+\.trycloudflare\.com') {
-      $txtUrl.Text = $Matches[0]
+      $tunnelUrl = $Matches[0]
+      $txtUrl.Text = "https://mrdetan.github.io/interface-de-propaganda/?server=$tunnelUrl"
       $btnCopy.Enabled = $true
       $pollTimer.Stop()
     }
