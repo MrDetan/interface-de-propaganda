@@ -23,7 +23,12 @@ import { ROLE_LABELS } from './legalRules';
 import { SEED_CONFIG, SEED_PIECES, SEED_SUPPLIERS } from './seedData';
 import { KEYS, idbSet, loadAllData } from './storage';
 import { isSupabaseConfigured } from './supabaseClient';
-import { fetchRemotePieces, syncPendingPieces, upsertPieceToCloud } from './syncService';
+import {
+  fetchRemotePieces,
+  syncPendingPieces,
+  upsertPieceToCloud,
+  upsertUserPresence,
+} from './syncService';
 import type {
   AppSession,
   CampaignConfig,
@@ -91,6 +96,33 @@ export function App() {
     };
   }, [selectedPiece]);
 
+  // Reportar presencia, pantalla actual y última actividad al Administrador
+  useEffect(() => {
+    if (!session?.authenticated || !isOnline || !isSupabaseConfigured) return;
+
+    const sendHeartbeat = () => {
+      const lastPiece = pieces.find(
+        (p) => p.history[0]?.actorName === session.userName || p.createdByRole === session.role
+      );
+      void upsertUserPresence({
+        username: session.username ?? session.userName,
+        fullName: session.userName,
+        role: session.role,
+        isOnline: true,
+        currentScreen: monitorMode ? 'monitor' : tab,
+        activeMaterials: session.activeMaterials ?? [],
+        lastLat: lastPiece?.lat,
+        lastLng: lastPiece?.lng,
+        lastAction: lastPiece?.history[0]?.action ?? 'En sesión activa',
+        updatedAt: new Date().toISOString(),
+      });
+    };
+
+    sendHeartbeat();
+    const timer = setInterval(sendHeartbeat, 30000);
+    return () => clearInterval(timer);
+  }, [session, tab, monitorMode, isOnline, pieces]);
+
   const navigateTo = (next: TabKey) => {
     if (next !== tab) {
       setPrevTab(tab);
@@ -111,6 +143,18 @@ export function App() {
   };
 
   const handleLogout = () => {
+    if (session?.authenticated && isOnline && isSupabaseConfigured) {
+      void upsertUserPresence({
+        username: session.username ?? session.userName,
+        fullName: session.userName,
+        role: session.role,
+        isOnline: false,
+        currentScreen: 'desconectado',
+        activeMaterials: [],
+        lastAction: 'Cerró sesión',
+        updatedAt: new Date().toISOString(),
+      });
+    }
     setSession(null);
     void idbSet(KEYS.SESSION, null);
   };

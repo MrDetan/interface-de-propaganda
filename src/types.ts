@@ -147,3 +147,16 @@ export interface SupportTicket {
   role: UserRole;
   status: 'enviado';
 }
+
+export interface UserPresence {
+  username: string;
+  fullName: string;
+  role: string;
+  isOnline: boolean;
+  currentScreen: string;
+  activeMaterials: string[];
+  lastLat?: number;
+  lastLng?: number;
+  lastAction?: string;
+  updatedAt: string;
+}

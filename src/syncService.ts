@@ -1,5 +1,5 @@
 import { isSupabaseConfigured, supabase } from './supabaseClient';
-import type { PropagandaPiece, SupportTicket } from './types';
+import type { PropagandaPiece, SupportTicket, UserPresence } from './types';
 
 function dataUrlToBlob(dataUrl: string): Blob {
   const [header, base64] = dataUrl.split(',');
@@ -120,5 +120,44 @@ export async function fetchRemoteTickets(): Promise<SupportTicket[] | null> {
     userName: String(row.user_name),
     role: row.role as SupportTicket['role'],
     status: 'enviado',
+  }));
+}
+
+/** Reporta estado, pantalla actual y última ubicación del usuario a Supabase */
+export async function upsertUserPresence(presence: UserPresence): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabase.from('user_sessions').upsert({
+    username: presence.username,
+    full_name: presence.fullName,
+    role: presence.role,
+    is_online: presence.isOnline,
+    current_screen: presence.currentScreen,
+    active_materials: presence.activeMaterials,
+    last_lat: presence.lastLat ?? null,
+    last_lng: presence.lastLng ?? null,
+    last_action: presence.lastAction ?? null,
+    updated_at: presence.updatedAt,
+  });
+}
+
+/** Descarga la lista de usuarios conectados y su última actividad */
+export async function fetchRemoteUsers(): Promise<UserPresence[] | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  const { data, error } = await supabase
+    .from('user_sessions')
+    .select('*')
+    .order('updated_at', { ascending: false });
+  if (error || !data) return null;
+  return data.map((row) => ({
+    username: String(row.username),
+    fullName: String(row.full_name),
+    role: String(row.role),
+    isOnline: Boolean(row.is_online),
+    currentScreen: String(row.current_screen),
+    activeMaterials: Array.isArray(row.active_materials) ? (row.active_materials as string[]) : [],
+    lastLat: typeof row.last_lat === 'number' ? row.last_lat : undefined,
+    lastLng: typeof row.last_lng === 'number' ? row.last_lng : undefined,
+    lastAction: row.last_action ? String(row.last_action) : undefined,
+    updatedAt: String(row.updated_at),
   }));
 }

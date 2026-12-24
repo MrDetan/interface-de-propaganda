@@ -1,0 +1,708 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  Database,
+  Download,
+  Lock,
+  LogOut,
+  MapPin,
+  Radio,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Ticket,
+  Users,
+  X,
+} from 'lucide-react';
+import { LeafletMap } from './components/LeafletMap';
+import { CountUp } from './components/MotionPrimitives';
+import { STATUS_LABELS, TYPE_LABELS, evaluateLegalCompliance } from './legalRules';
+import { SEED_PIECES } from './seedData';
+import { isSupabaseConfigured, supabase } from './supabaseClient';
+import { fetchRemotePieces, fetchRemoteTickets, fetchRemoteUsers } from './syncService';
+import type { PropagandaPiece, SupportTicket, UserPresence } from './types';
+
+type AdminTab = 'resumen' | 'usuarios' | 'datos' | 'alertas';
+
+const ADMIN_USER = 'admin';
+const ADMIN_PASS = 'admin2027';
+
+export function AdminApp() {
+  const [auth, setAuth] = useState<boolean>(() => localStorage.getItem('admin_auth_v1') === '1');
+  const [userInput, setUserInput] = useState('admin');
+  const [passInput, setPassInput] = useState('admin2027');
+  const [loginError, setLoginError] = useState('');
+
+  const [tab, setTab] = useState<AdminTab>('resumen');
+  const [pieces, setPieces] = useState<PropagandaPiece[]>(SEED_PIECES);
+  const [users, setUsers] = useState<UserPresence[]>([]);
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [lastSync, setLastSync] = useState('Al día');
+  const [refreshing, setRefreshing] = useState(false);
+  const [query, setQuery] = useState('');
+  const [selectedPiece, setSelectedPiece] = useState<PropagandaPiece | null>(null);
+
+  const loadAll = useCallback(async () => {
+    if (!isSupabaseConfigured) return;
+    setRefreshing(true);
+    const [p, u, t] = await Promise.all([
+      fetchRemotePieces(),
+      fetchRemoteUsers(),
+      fetchRemoteTickets(),
+    ]);
+    if (p) setPieces(p);
+    if (u) setUsers(u);
+    if (t) setTickets(t);
+    setLastSync(new Date().toLocaleTimeString('es-MX'));
+    setRefreshing(false);
+  }, []);
+
+  useEffect(() => {
+    if (!auth) return;
+    if (isSupabaseConfigured) {
+      void Promise.all([
+        fetchRemotePieces(),
+        fetchRemoteUsers(),
+        fetchRemoteTickets(),
+      ]).then(([p, u, t]) => {
+        if (p) setPieces(p);
+        if (u) setUsers(u);
+        if (t) setTickets(t);
+        setLastSync(new Date().toLocaleTimeString('es-MX'));
+      });
+    }
+    if (!isSupabaseConfigured || !supabase) return;
+
+    const channel = supabase
+      .channel('super-admin-realtime')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'propaganda_pieces' }, () => {
+        void fetchRemotePieces().then((p) => {
+          if (p) setPieces(p);
+          setLastSync(new Date().toLocaleTimeString('es-MX'));
+        });
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'user_sessions' }, () => {
+        void fetchRemoteUsers().then((u) => {
+          if (u) setUsers(u);
+          setLastSync(new Date().toLocaleTimeString('es-MX'));
+        });
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'support_tickets' }, () => {
+        void fetchRemoteTickets().then((t) => {
+          if (t) setTickets(t);
+          setLastSync(new Date().toLocaleTimeString('es-MX'));
+        });
+      })
+      .subscribe();
+
+    return () => {
+      void supabase?.removeChannel(channel);
+    };
+  }, [auth, loadAll]);
+
+  const handleLogin = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (userInput.trim().toLowerCase() === ADMIN_USER && passInput === ADMIN_PASS) {
+      localStorage.setItem('admin_auth_v1', '1');
+      setAuth(true);
+      setLoginError('');
+    } else {
+      setLoginError('Credenciales de administrador incorrectas.');
+    }
+  };
+
+  const handleLogout = () => {
+    localStorage.removeItem('admin_auth_v1');
+    setAuth(false);
+  };
+
+  const onlineUsers = useMemo(() => users.filter((u) => u.isOnline), [users]);
+
+  const filteredPieces = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return pieces;
+    return pieces.filter((p) =>
+      `${p.code} ${p.type} ${p.status} ${p.street} ${p.neighborhood} ${p.electoralSection}`.toLowerCase().includes(
+        q
+      )
+    );
+  }, [pieces, query]);
+
+  const alertsList = useMemo(
+    () => pieces.filter((p) => evaluateLegalCompliance(p).length > 0),
+    [pieces]
+  );
+
+  const handleExportCsv = () => {
+    const headers = [
+      'Codigo',
+      'Tipo',
+      'Estado',
+      'Calle',
+      'Colonia_Fracc',
+      'Seccion',
+      'Lat',
+      'Lng',
+      'Fotos',
+      'Ultima_Actualizacion',
+    ];
+    const esc = (v: unknown) => `"${String(v ?? '').replaceAll('"', '""')}"`;
+    const rows = pieces.map((p) =>
+      [
+        p.code,
+        TYPE_LABELS[p.type],
+        STATUS_LABELS[p.status],
+        p.street,
+        p.neighborhood,
+        p.electoralSection,
+        p.lat,
+        p.lng,
+        p.photos.length,
+        p.updatedAt,
+      ]
+        .map(esc)
+        .join(',')
+    );
+    const csv = '\uFEFF' + [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `monitor_admin_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  if (!auth) {
+    return (
+      <div
+        style={{
+          minHeight: '100dvh',
+          display: 'grid',
+          placeItems: 'center',
+          padding: 20,
+          width: '100%',
+        }}
+      >
+        <div className="card" style={{ width: '100%', maxWidth: 420, padding: 24 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
+            <div
+              style={{
+                width: 44,
+                height: 44,
+                borderRadius: 10,
+                background: 'var(--primary-soft)',
+                color: 'var(--primary)',
+                display: 'grid',
+                placeItems: 'center',
+              }}
+            >
+              <ShieldCheck size={24} />
+            </div>
+            <div>
+              <div style={{ fontSize: 11, fontWeight: 800, color: 'var(--primary)' }}>
+                EXCLUSIVO NAVEGADOR WEB
+              </div>
+              <h1 style={{ fontSize: 18, margin: 0 }}>Monitor Administrador</h1>
+            </div>
+          </div>
+
+          <form onSubmit={handleLogin}>
+            <div className="field">
+              <label>Usuario Administrador</label>
+              <input
+                className="input"
+                value={userInput}
+                onChange={(e) => setUserInput(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>Contraseña</label>
+              <input
+                className="input"
+                type="password"
+                value={passInput}
+                onChange={(e) => setPassInput(e.target.value)}
+              />
+            </div>
+            {loginError && (
+              <div className="alert-box alert-danger" style={{ marginBottom: 12 }}>
+                <span>{loginError}</span>
+              </div>
+            )}
+            <button type="submit" className="btn btn-primary btn-block">
+              <Lock size={16} />
+              Entrar al Monitor
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        width: '100%',
+        minHeight: '100dvh',
+        display: 'grid',
+        gridTemplateColumns: '240px 1fr',
+        background: 'var(--bg)',
+      }}
+    >
+      {/* Sidebar fijo de escritorio */}
+      <aside
+        style={{
+          background: 'var(--nav-pill-bg)',
+          color: '#ffffff',
+          padding: 18,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 10,
+        }}
+      >
+        <div style={{ marginBottom: 12 }}>
+          <div style={{ fontSize: 11, fontWeight: 800, opacity: 0.75 }}>MONITOR GENERAL</div>
+          <div style={{ fontSize: 17, fontWeight: 900 }}>Administrador</div>
+        </div>
+
+        <button
+          type="button"
+          className={`btn btn-sm ${tab === 'resumen' ? 'btn-primary' : 'btn-outline'}`}
+          style={{
+            justifyContent: 'flex-start',
+            color: '#fff',
+            background: tab === 'resumen' ? 'var(--primary)' : 'transparent',
+            borderColor: 'rgba(255,255,255,0.15)',
+          }}
+          onClick={() => setTab('resumen')}
+        >
+          <Activity size={16} /> Resumen y Mapa
+        </button>
+        <button
+          type="button"
+          className={`btn btn-sm ${tab === 'usuarios' ? 'btn-primary' : 'btn-outline'}`}
+          style={{
+            justifyContent: 'flex-start',
+            color: '#fff',
+            background: tab === 'usuarios' ? 'var(--primary)' : 'transparent',
+            borderColor: 'rgba(255,255,255,0.15)',
+          }}
+          onClick={() => setTab('usuarios')}
+        >
+          <Users size={16} /> Usuarios ({onlineUsers.length} activos)
+        </button>
+        <button
+          type="button"
+          className={`btn btn-sm ${tab === 'datos' ? 'btn-primary' : 'btn-outline'}`}
+          style={{
+            justifyContent: 'flex-start',
+            color: '#fff',
+            background: tab === 'datos' ? 'var(--primary)' : 'transparent',
+            borderColor: 'rgba(255,255,255,0.15)',
+          }}
+          onClick={() => setTab('datos')}
+        >
+          <Database size={16} /> Todos los Datos ({pieces.length})
+        </button>
+        <button
+          type="button"
+          className={`btn btn-sm ${tab === 'alertas' ? 'btn-primary' : 'btn-outline'}`}
+          style={{
+            justifyContent: 'flex-start',
+            color: '#fff',
+            background: tab === 'alertas' ? 'var(--primary)' : 'transparent',
+            borderColor: 'rgba(255,255,255,0.15)',
+          }}
+          onClick={() => setTab('alertas')}
+        >
+          <AlertTriangle size={16} /> Alertas y Tickets ({alertsList.length + tickets.length})
+        </button>
+
+        <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <button
+            type="button"
+            className="btn btn-sm btn-outline"
+            style={{
+              color: '#fff',
+              background: 'transparent',
+              borderColor: 'rgba(255,255,255,0.2)',
+            }}
+            onClick={handleLogout}
+          >
+            <LogOut size={15} /> Cerrar sesión
+          </button>
+        </div>
+      </aside>
+
+      {/* Contenido principal */}
+      <main style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
+        <header
+          className="card"
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            padding: '12px 18px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <strong style={{ fontSize: 16 }}>Centro de Monitoreo en Tiempo Real</strong>
+            <span className="badge badge-success">
+              <Radio size={11} /> {isSupabaseConfigured ? 'CONECTADO EN VIVO' : 'SIN NUBE'}
+            </span>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              Última actualización: {lastSync}
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="btn btn-outline btn-sm" onClick={handleExportCsv}>
+              <Download size={15} /> Exportar CSV
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={refreshing}
+              onClick={() => void loadAll()}
+            >
+              <RefreshCw size={15} /> {refreshing ? 'Actualizando...' : 'Actualizar'}
+            </button>
+          </div>
+        </header>
+
+        {tab === 'resumen' && (
+          <>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
+              <div className="card" style={{ background: 'var(--primary)', color: '#fff' }}>
+                <div className="kv-label" style={{ color: 'rgba(255,255,255,0.85)' }}>
+                  Usuarios en línea ahora
+                </div>
+                <div style={{ fontSize: 30, fontWeight: 900 }}>
+                  <CountUp value={onlineUsers.length} />
+                </div>
+              </div>
+              <div className="card">
+                <div className="kv-label">Total registros</div>
+                <div style={{ fontSize: 28, fontWeight: 900 }}>
+                  <CountUp value={pieces.length} />
+                </div>
+              </div>
+              <div className="card">
+                <div className="kv-label">Alertas legales</div>
+                <div style={{ fontSize: 28, fontWeight: 900, color: 'var(--danger)' }}>
+                  <CountUp value={alertsList.length} />
+                </div>
+              </div>
+              <div className="card">
+                <div className="kv-label">Tickets soporte</div>
+                <div style={{ fontSize: 28, fontWeight: 900, color: 'var(--warning)' }}>
+                  <CountUp value={tickets.length} />
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: 14 }}>
+              <div className="card">
+                <div className="card-title">
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <MapPin size={17} color="var(--primary)" /> Mapa Global en Vivo
+                  </span>
+                </div>
+                <LeafletMap
+                  pieces={pieces}
+                  height={400}
+                  onSelectPiece={(p) => setSelectedPiece(p)}
+                />
+              </div>
+
+              <div className="card" style={{ maxHeight: 465, overflowY: 'auto' }}>
+                <div className="card-title">Actividad en Campo</div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {users.length === 0 ? (
+                    <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                      Aún no hay teléfonos reportando actividad en esta sesión.
+                    </div>
+                  ) : (
+                    users.map((u) => (
+                      <div
+                        key={u.username}
+                        style={{
+                          padding: 10,
+                          borderRadius: 8,
+                          background: 'var(--surface-muted)',
+                          fontSize: 13,
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <strong>{u.fullName}</strong>
+                          <span className={`badge ${u.isOnline ? 'badge-success' : 'badge-neutral'}`}>
+                            {u.isOnline ? 'En línea' : 'Desconectado'}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                          Pantalla: <strong>{u.currentScreen}</strong> · Rol: {u.role}
+                        </div>
+                        {u.lastAction && (
+                          <div style={{ fontSize: 12, marginTop: 2 }}>{u.lastAction}</div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+
+        {tab === 'usuarios' && (
+          <div className="card" style={{ overflowX: 'auto' }}>
+            <div className="card-title">Usuarios Conectados y Última Ubicación ({users.length})</div>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+              <thead>
+                <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--border)' }}>
+                  <th style={{ padding: 10 }}>Estado</th>
+                  <th style={{ padding: 10 }}>Usuario</th>
+                  <th style={{ padding: 10 }}>Rol</th>
+                  <th style={{ padding: 10 }}>Qué está haciendo</th>
+                  <th style={{ padding: 10 }}>Materiales</th>
+                  <th style={{ padding: 10 }}>Última ubicación GPS</th>
+                  <th style={{ padding: 10 }}>Último reporte</th>
+                </tr>
+              </thead>
+              <tbody>
+                {users.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} style={{ padding: 16, color: 'var(--text-muted)' }}>
+                      Ningún usuario ha iniciado sesión con conexión a Supabase todavía.
+                    </td>
+                  </tr>
+                ) : (
+                  users.map((u) => (
+                    <tr key={u.username} style={{ borderBottom: '1px solid var(--border)' }}>
+                      <td style={{ padding: 10 }}>
+                        <span className={`badge ${u.isOnline ? 'badge-success' : 'badge-neutral'}`}>
+                          {u.isOnline ? 'En línea' : 'Offline'}
+                        </span>
+                      </td>
+                      <td style={{ padding: 10 }}>
+                        <strong>{u.fullName}</strong> ({u.username})
+                      </td>
+                      <td style={{ padding: 10 }}>{u.role}</td>
+                      <td style={{ padding: 10 }}>
+                        <div>
+                          Pestaña: <strong>{u.currentScreen}</strong>
+                        </div>
+                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                          {u.lastAction || 'Sin acción reciente'}
+                        </div>
+                      </td>
+                      <td style={{ padding: 10 }}>
+                        {u.activeMaterials.length > 0 ? u.activeMaterials.join(', ') : '—'}
+                      </td>
+                      <td style={{ padding: 10 }}>
+                        {u.lastLat && u.lastLng
+                          ? `${u.lastLat.toFixed(5)}, ${u.lastLng.toFixed(5)}`
+                          : 'Sin GPS aún'}
+                      </td>
+                      <td style={{ padding: 10, fontSize: 12, color: 'var(--text-muted)' }}>
+                        {new Date(u.updatedAt).toLocaleString('es-MX')}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {tab === 'datos' && (
+          <div className="card" style={{ overflowX: 'auto' }}>
+            <div className="card-title">
+              <span>Tabla Maestra de Registros ({filteredPieces.length})</span>
+              <div style={{ position: 'relative', width: 280 }}>
+                <Search
+                  size={15}
+                  style={{ position: 'absolute', left: 10, top: 14, color: 'var(--text-muted)' }}
+                />
+                <input
+                  className="input"
+                  style={{ paddingLeft: 32, minHeight: 38 }}
+                  placeholder="Buscar código, calle, sección..."
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+              <thead>
+                <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--border)' }}>
+                  <th style={{ padding: 10 }}>Código</th>
+                  <th style={{ padding: 10 }}>Tipo</th>
+                  <th style={{ padding: 10 }}>Estado</th>
+                  <th style={{ padding: 10 }}>Dirección</th>
+                  <th style={{ padding: 10 }}>Sección</th>
+                  <th style={{ padding: 10 }}>GPS</th>
+                  <th style={{ padding: 10 }}>Fotos</th>
+                  <th style={{ padding: 10 }}>Alertas</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredPieces.map((p) => {
+                  const alerts = evaluateLegalCompliance(p);
+                  return (
+                    <tr
+                      key={p.id}
+                      onClick={() => setSelectedPiece(p)}
+                      style={{ borderBottom: '1px solid var(--border)', cursor: 'pointer' }}
+                    >
+                      <td style={{ padding: 10 }}>
+                        <strong>{p.code}</strong>
+                      </td>
+                      <td style={{ padding: 10 }}>{TYPE_LABELS[p.type]}</td>
+                      <td style={{ padding: 10 }}>
+                        <span className="badge badge-info">{STATUS_LABELS[p.status]}</span>
+                      </td>
+                      <td style={{ padding: 10 }}>
+                        {p.street}, {p.neighborhood}
+                      </td>
+                      <td style={{ padding: 10 }}>{p.electoralSection}</td>
+                      <td style={{ padding: 10, fontSize: 12 }}>
+                        {p.lat.toFixed(4)}, {p.lng.toFixed(4)}
+                      </td>
+                      <td style={{ padding: 10 }}>{p.photos.length}</td>
+                      <td style={{ padding: 10 }}>
+                        {alerts.length > 0 ? (
+                          <span className="badge badge-danger">{alerts.length} alerta(s)</span>
+                        ) : (
+                          <span className="badge badge-success">OK</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {tab === 'alertas' && (
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+            <div className="card">
+              <div className="card-title">Alertas Legales ({alertsList.length})</div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {alertsList.map((p) => (
+                  <div
+                    key={p.id}
+                    className="alert-box alert-danger"
+                    style={{ cursor: 'pointer', flexDirection: 'column', gap: 2 }}
+                    onClick={() => setSelectedPiece(p)}
+                  >
+                    <strong>
+                      {p.code} · {p.street}
+                    </strong>
+                    <span style={{ fontSize: 12 }}>{evaluateLegalCompliance(p)[0]?.message}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="card">
+              <div className="card-title">Tickets de Soporte ({tickets.length})</div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {tickets.length === 0 ? (
+                  <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                    No hay tickets registrados.
+                  </div>
+                ) : (
+                  tickets.map((t) => (
+                    <div
+                      key={t.id}
+                      style={{
+                        padding: 10,
+                        borderRadius: 8,
+                        background: 'var(--surface-muted)',
+                        fontSize: 13,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
+                        <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                          <Ticket size={14} /> {t.userName} ({t.role})
+                        </span>
+                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          {new Date(t.createdAt).toLocaleString('es-MX')}
+                        </span>
+                      </div>
+                      <div style={{ marginTop: 4 }}>{t.description}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Visor rápido de pieza desde Admin */}
+      {selectedPiece && (
+        <div
+          className="modal-backdrop"
+          style={{ alignItems: 'center', padding: 20 }}
+          onClick={() => setSelectedPiece(null)}
+        >
+          <div
+            className="card"
+            style={{ width: '100%', maxWidth: 560, maxHeight: '85dvh', overflowY: 'auto' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="card-title">
+              <span>
+                {selectedPiece.code} · {TYPE_LABELS[selectedPiece.type]}
+              </span>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => setSelectedPiece(null)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="kv-grid" style={{ marginBottom: 12 }}>
+              <div className="kv-full">
+                <div className="kv-label">Dirección</div>
+                <div className="kv-value">
+                  {selectedPiece.street}, {selectedPiece.neighborhood}
+                </div>
+              </div>
+              <div>
+                <div className="kv-label">Estado</div>
+                <div className="kv-value">{STATUS_LABELS[selectedPiece.status]}</div>
+              </div>
+              <div>
+                <div className="kv-label">Sección / GPS</div>
+                <div className="kv-value">
+                  {selectedPiece.electoralSection} · {selectedPiece.lat.toFixed(4)},{' '}
+                  {selectedPiece.lng.toFixed(4)}
+                </div>
+              </div>
+            </div>
+            {selectedPiece.photos.length > 0 && (
+              <div className="photo-grid">
+                {selectedPiece.photos.map((ph) => (
+                  <div key={ph.id} className="photo-card">
+                    <img src={ph.dataUrl} alt={ph.kind} />
+                    <div className="photo-meta">
+                      <strong>{ph.kind}</strong>
+                      <div>{new Date(ph.timestamp).toLocaleString('es-MX')}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
