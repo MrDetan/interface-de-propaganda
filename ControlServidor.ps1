@@ -116,7 +116,11 @@ $pollTimer.Add_Tick({
       $jsonFile = Join-Path $env:TEMP "server.json"
       "{`"serverUrl`":`"$tunnelUrl`"}" | Out-File -FilePath $jsonFile -Encoding utf8 -NoNewline
       Start-Process -FilePath "gh" -ArgumentList "gist edit $($script:gistId) `"$jsonFile`"" -NoNewWindow -Wait
+      $lblStatus.Text = "Estado: ENCENDIDO"
+      $lblStatus.ForeColor = [System.Drawing.Color]::DarkGreen
       $lblInfo.Text = "Servidor activo en segundo plano (puedes cerrar esta ventana)`nDatos y fotos en: server\data\"
+      $btnStart.Enabled = $false
+      $btnStop.Enabled = $true
     }
   }
 })
@@ -133,8 +137,9 @@ $btnStart.Add_Click({
       ShowWindow = [uint16]0
     }
 
+    $nodeExe = (Get-Command node).Source
     $nodeRes = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
-      CommandLine = "node `"$workDir\server\index.mjs`""
+      CommandLine = "`"$nodeExe`" `"$workDir\server\index.mjs`""
       CurrentDirectory = $workDir
       ProcessStartupInformation = $startupInfo
     }
@@ -157,7 +162,10 @@ $btnStart.Add_Click({
     }
 
     @{ serverPid = $serverPid; tunnelPid = $tunnelPid } | ConvertTo-Json | Out-File -FilePath $script:pidFile -Encoding utf8
-    Sync-UiState
+    $lblStatus.Text = "Estado: ENCENDIDO"
+    $lblStatus.ForeColor = [System.Drawing.Color]::DarkGreen
+    $btnStart.Enabled = $false
+    $btnStop.Enabled = $true
   }
 })
 
