@@ -60,34 +60,45 @@ function hydratePhotos(piece: PropagandaPiece, baseUrl: string): PropagandaPiece
   };
 }
 
-export async function upsertPieceToCloud(piece: PropagandaPiece): Promise<PropagandaPiece> {
-  const base = getServerUrl();
-  if (!base) return piece;
+async function fetchWithAutoDiscovery(
+  path: string,
+  init?: RequestInit
+): Promise<{ res: Response; base: string } | null> {
+  const firstBase = getServerUrl();
+  if (!firstBase) return null;
   try {
-    const res = await fetch(`${base}/api/pieces`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(piece),
-    });
-    if (!res.ok) return { ...piece, pendingSync: true };
-    const saved = (await res.json()) as PropagandaPiece;
-    return hydratePhotos(saved, base);
+    const res = await fetch(`${firstBase}${path}`, init);
+    if (res.ok) return { res, base: firstBase };
   } catch {
-    return { ...piece, pendingSync: true };
+    // Reintentar tras actualizar dirección desde Gist (por si la PC reinició el túnel)
   }
-}
-
-export async function fetchRemotePieces(): Promise<PropagandaPiece[] | null> {
-  const base = getServerUrl();
-  if (!base) return null;
+  const refreshedBase = await resolveActiveServerUrl();
+  if (!refreshedBase || refreshedBase === firstBase) return null;
   try {
-    const res = await fetch(`${base}/api/pieces`);
-    if (!res.ok) return null;
-    const list = (await res.json()) as PropagandaPiece[];
-    return list.map((p) => hydratePhotos(p, base));
+    const res2 = await fetch(`${refreshedBase}${path}`, init);
+    if (res2.ok) return { res: res2, base: refreshedBase };
   } catch {
     return null;
   }
+  return null;
+}
+
+export async function upsertPieceToCloud(piece: PropagandaPiece): Promise<PropagandaPiece> {
+  const out = await fetchWithAutoDiscovery('/api/pieces', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(piece),
+  });
+  if (!out) return { ...piece, pendingSync: true };
+  const saved = (await out.res.json()) as PropagandaPiece;
+  return hydratePhotos(saved, out.base);
+}
+
+export async function fetchRemotePieces(): Promise<PropagandaPiece[] | null> {
+  const out = await fetchWithAutoDiscovery('/api/pieces');
+  if (!out) return null;
+  const list = (await out.res.json()) as PropagandaPiece[];
+  return list.map((p) => hydratePhotos(p, out.base));
 }
 
 export async function syncPendingPieces(pieces: PropagandaPiece[]): Promise<PropagandaPiece[]> {

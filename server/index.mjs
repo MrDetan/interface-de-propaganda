@@ -33,7 +33,18 @@ let db = loadDb();
 const sseClients = new Set();
 
 function saveDb() {
-  fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf8');
+  const tmp = `${DB_FILE}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf8');
+  fs.renameSync(tmp, DB_FILE);
+}
+
+function getLiveUsers() {
+  const now = Date.now();
+  return db.users.map((u) => {
+    const ageMs = now - Date.parse(u.updatedAt || '');
+    const alive = Boolean(u.isOnline) && !Number.isNaN(ageMs) && ageMs < 90_000;
+    return { ...u, isOnline: alive };
+  });
 }
 
 function broadcast(event, payload) {
@@ -192,7 +203,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === '/api/users' && req.method === 'GET') {
-    sendJson(res, 200, db.users);
+    sendJson(res, 200, getLiveUsers());
     return;
   }
 
@@ -203,7 +214,7 @@ const server = http.createServer(async (req, res) => {
       if (idx >= 0) db.users[idx] = presence;
       else db.users.unshift(presence);
       saveDb();
-      broadcast('users', db.users);
+      broadcast('users', getLiveUsers());
       sendJson(res, 200, { ok: true });
     } catch (err) {
       sendJson(res, 400, { error: String(err) });
