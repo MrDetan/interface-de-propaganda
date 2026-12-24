@@ -334,6 +334,18 @@ export async function deleteRemoteAccount(
   return Boolean(out && out.res.ok);
 }
 
+export async function allowAdditionalDevice(
+  id: string,
+  scope: AuthScope = 'admin'
+): Promise<boolean> {
+  const out = await fetchWithAutoDiscovery(
+    `/api/accounts/${encodeURIComponent(id)}/allow-device`,
+    { method: 'POST' },
+    scope
+  );
+  return Boolean(out && out.res.ok);
+}
+
 export async function unlinkAccountDevice(
   id: string,
   scope: AuthScope = 'admin'

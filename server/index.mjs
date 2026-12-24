@@ -68,6 +68,14 @@ function signToken(payload) {
   return `${data}.${sig}`;
 }
 
+function getAccountDevices(acc) {
+  if (Array.isArray(acc.boundDevices)) return acc.boundDevices;
+  if (acc.boundDeviceId) {
+    return [{ id: acc.boundDeviceId, label: acc.boundDeviceLabel || 'Dispositivo móvil', boundAt: acc.boundAt || '' }];
+  }
+  return [];
+}
+
 function verifyToken(token) {
   if (!token || !token.includes('.')) return null;
   const [data, sig] = token.split('.');
@@ -78,10 +86,11 @@ function verifyToken(token) {
   try {
     const payload = JSON.parse(Buffer.from(data, 'base64url').toString('utf8'));
     if (!payload.exp || Date.now() > payload.exp) return null;
-    // Verificar que la cuenta no haya sido eliminada y siga vinculada al mismo dispositivo
+    // Verificar que la cuenta no haya sido eliminada y siga vinculada a un dispositivo autorizado
     const acc = db.accounts.find((a) => a.id === payload.sub && a.username === payload.username);
     if (!acc) return null;
-    if (acc.role !== 'admin' && acc.boundDeviceId && payload.deviceId !== acc.boundDeviceId) {
+    const devices = getAccountDevices(acc);
+    if (acc.role !== 'admin' && devices.length > 0 && !devices.some((d) => d.id === payload.deviceId)) {
       return null;
     }
     return payload;
@@ -91,20 +100,23 @@ function verifyToken(token) {
 }
 
 const DEFAULT_RAW_ACCOUNTS = [
-  { id: 'u-admin', username: 'admin', password: 'admin2027', fullName: 'Administrador General', role: 'admin' },
+  { id: 'u-admin', username: 'admin', password: 'a', fullName: 'Administrador General', role: 'admin' },
   { id: 'u-0', username: 'a', password: '1', fullName: 'Brigadista Campo', role: 'brigadista' },
   { id: 'u-2', username: 'coordinacion', password: '2027', fullName: 'Lic. Ana Sofía (Coordinación)', role: 'coordinacion' },
 ];
 
 function sanitizeAccountForClient(acc) {
+  const devices = getAccountDevices(acc);
   return {
     id: acc.id,
     username: acc.username,
     fullName: acc.fullName,
     role: acc.role,
-    boundDeviceId: acc.boundDeviceId || null,
-    boundDeviceLabel: acc.boundDeviceLabel || null,
-    boundAt: acc.boundAt || null,
+    maxDevices: acc.maxDevices || 1,
+    boundDevices: devices,
+    boundDeviceId: devices[0]?.id || null,
+    boundDeviceLabel: devices[0]?.label || null,
+    boundAt: devices[0]?.boundAt || null,
     passwordChangedAt: acc.passwordChangedAt || null,
   };
 }
@@ -128,7 +140,7 @@ function migrateAccounts(accounts) {
       username: 'admin',
       fullName: 'Administrador General',
       role: 'admin',
-      passwordHash: hashPassword('admin2027'),
+      passwordHash: hashPassword('a'),
     });
   }
   return { migrated, changed };
@@ -608,16 +620,27 @@ function loadSupportContact() {
           sendJson(req, res, 400, { error: 'No se pudo identificar el dispositivo.' });
           return;
         }
-        if (acc.boundDeviceId && acc.boundDeviceId !== deviceId) {
-          sendJson(req, res, 403, {
-            error: `Cuenta bloqueada en otro dispositivo (${acc.boundDeviceLabel || 'autorizado'}). Pide al Administrador desvincularla.`,
-          });
-          return;
-        }
-        if (!acc.boundDeviceId) {
-          acc.boundDeviceId = deviceId;
-          acc.boundDeviceLabel = deviceLabel || 'Dispositivo móvil';
-          acc.boundAt = new Date().toISOString();
+        const devices = getAccountDevices(acc);
+        const maxDevices = acc.maxDevices || 1;
+        const alreadyBound = devices.some((d) => d.id === deviceId);
+        if (!alreadyBound) {
+          if (devices.length >= maxDevices) {
+            sendJson(req, res, 403, {
+              error: `Cuenta bloqueada: ya alcanzó el límite de ${maxDevices} dispositivo(s) autorizado(s). Pide al Administrador autorizar otro o desvincular.`,
+            });
+            return;
+          }
+          acc.boundDevices = [
+            ...devices,
+            {
+              id: deviceId,
+              label: deviceLabel || 'Dispositivo móvil',
+              boundAt: new Date().toISOString(),
+            },
+          ];
+          acc.boundDeviceId = acc.boundDevices[0].id;
+          acc.boundDeviceLabel = acc.boundDevices[0].label;
+          acc.boundAt = acc.boundDevices[0].boundAt;
           saveDb();
           broadcast('accounts', db.accounts.map(sanitizeAccountForClient), ['admin']);
         }
@@ -768,6 +791,8 @@ function loadSupportContact() {
         fullName: acc.fullName.trim(),
         role,
         passwordHash: hashPassword(String(acc.password)),
+        boundDevices: existing?.boundDevices,
+        maxDevices: existing?.maxDevices || 1,
         boundDeviceId: existing?.boundDeviceId,
         boundDeviceLabel: existing?.boundDeviceLabel,
         boundAt: existing?.boundAt,
@@ -785,7 +810,30 @@ function loadSupportContact() {
     return;
   }
 
-  // Desvincular dispositivo autorizado (EXCLUSIVO Administrador)
+  // Autorizar +1 dispositivo nuevo para una cuenta (EXCLUSIVO Administrador)
+  if (
+    url.pathname.startsWith('/api/accounts/') &&
+    url.pathname.endsWith('/allow-device') &&
+    req.method === 'POST'
+  ) {
+    if (authUser.role !== 'admin') {
+      sendJson(req, res, 403, { error: 'Solo el Administrador puede autorizar dispositivos.' });
+      return;
+    }
+    const id = url.pathname.replace('/api/accounts/', '').replace('/allow-device', '');
+    const acc = db.accounts.find((a) => a.id === id);
+    if (!acc) {
+      sendJson(req, res, 404, { error: 'Cuenta no encontrada.' });
+      return;
+    }
+    acc.maxDevices = (acc.maxDevices || 1) + 1;
+    saveDb();
+    broadcast('accounts', db.accounts.map(sanitizeAccountForClient), ['admin']);
+    sendJson(req, res, 200, sanitizeAccountForClient(acc));
+    return;
+  }
+
+  // Desvincular dispositivo(s) autorizado(s) (EXCLUSIVO Administrador)
   if (
     url.pathname.startsWith('/api/accounts/') &&
     url.pathname.endsWith('/unlink-device') &&
@@ -801,6 +849,8 @@ function loadSupportContact() {
       sendJson(req, res, 404, { error: 'Cuenta no encontrada.' });
       return;
     }
+    acc.boundDevices = [];
+    acc.maxDevices = 1;
     delete acc.boundDeviceId;
     delete acc.boundDeviceLabel;
     delete acc.boundAt;

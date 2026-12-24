@@ -127,6 +127,8 @@ export interface UserAccount {
   password: string;
   fullName: string;
   role: UserRole | 'admin';
+  maxDevices?: number;
+  boundDevices?: Array<{ id: string; label: string; boundAt: string }>;
   boundDeviceId?: string | null;
   boundDeviceLabel?: string | null;
   boundAt?: string | null;

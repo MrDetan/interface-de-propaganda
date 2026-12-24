@@ -27,6 +27,7 @@ import { CountUp } from './components/MotionPrimitives';
 import { STAGE_LABELS, STATUS_LABELS, TYPE_LABELS, evaluateLegalCompliance, getElectoralStatus } from './legalRules';
 import { SEED_CONFIG, SEED_PIECES } from './seedData';
 import {
+  allowAdditionalDevice,
   clearAuthToken,
   deleteRemoteAccount,
   downloadFinanzasZip,
@@ -172,6 +173,11 @@ export function AdminApp() {
 
   const handleDeleteAccount = async (id: string) => {
     await deleteRemoteAccount(id);
+    void loadAll();
+  };
+
+  const handleAllowDevice = async (id: string) => {
+    await allowAdditionalDevice(id, 'admin');
     void loadAll();
   };
 
@@ -754,8 +760,11 @@ export function AdminApp() {
                   <span>Cuentas Activas ({accounts.length})</span>
                   <span className="badge badge-info">
                     <Smartphone size={12} />{' '}
-                    {accounts.filter((a) => Boolean(a.boundDeviceId)).length} dispositivo(s)
-                    autorizado(s)
+                    {accounts.reduce(
+                      (sum, a) => sum + (a.boundDevices?.length ?? (a.boundDeviceId ? 1 : 0)),
+                      0
+                    )}{' '}
+                    dispositivo(s) autorizado(s)
                   </span>
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -782,17 +791,34 @@ export function AdminApp() {
                         <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
                           {acc.role === 'admin'
                             ? 'Acceso administrador (sin bloqueo de dispositivo)'
-                            : acc.boundDeviceId
-                            ? `Dispositivo autorizado: ${acc.boundDeviceLabel || 'Móvil'} (${acc.boundDeviceId.slice(0, 8)}…)`
-                            : 'Sin dispositivo vinculado aún (se bloqueará al primer inicio)'}
+                            : (() => {
+                                const devs = acc.boundDevices ?? [];
+                                const maxD = acc.maxDevices || 1;
+                                if (devs.length === 0) {
+                                  return `Sin dispositivo vinculado aún (cupo: ${maxD})`;
+                                }
+                                return `Dispositivos (${devs.length}/${maxD}): ${devs
+                                  .map((d) => `${d.label} (${d.id.slice(0, 6)}…)`)
+                                  .join(', ')}`;
+                              })()}
                         </div>
                       </div>
-                      <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-                        {acc.boundDeviceId && (
+                      <div style={{ display: 'flex', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
+                        {acc.role !== 'admin' && (
                           <button
                             type="button"
                             className="btn btn-outline btn-sm"
-                            title="Desvincular dispositivo autorizado"
+                            title="Autorizar otro dispositivo nuevo para esta cuenta"
+                            onClick={() => void handleAllowDevice(acc.id)}
+                          >
+                            <Smartphone size={14} /> +1 Dispositivo
+                          </button>
+                        )}
+                        {(acc.boundDevices?.length || acc.boundDeviceId) && (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            title="Desvincular todos los dispositivos"
                             onClick={() => void handleUnlinkDevice(acc.id)}
                           >
                             <Unlink size={14} /> Desvincular
