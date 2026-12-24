@@ -3,6 +3,19 @@ import type { PropagandaPiece, SupportTicket, UserPresence } from './types';
 const SERVER_URL_KEY = 'pc_server_url_v1';
 
 export function getServerUrl(): string {
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    const fromParam = params.get('server')?.trim();
+    if (fromParam) {
+      const clean = fromParam.replace(/\/+$/, '');
+      localStorage.setItem(SERVER_URL_KEY, clean);
+      params.delete('server');
+      const nextQuery = params.toString();
+      const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+      return clean;
+    }
+  }
   const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(SERVER_URL_KEY) : null;
   if (saved !== null) return saved.trim().replace(/\/+$/, '');
   return 'http://localhost:3001';
