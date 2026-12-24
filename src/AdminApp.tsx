@@ -96,7 +96,21 @@ export function AdminApp() {
       })
       .subscribe();
 
+    const timer = setInterval(() => {
+      void Promise.all([
+        fetchRemotePieces(),
+        fetchRemoteUsers(),
+        fetchRemoteTickets(),
+      ]).then(([p, u, t]) => {
+        if (p) setPieces(p);
+        if (u) setUsers(u);
+        if (t) setTickets(t);
+        setLastSync(new Date().toLocaleTimeString('es-MX'));
+      });
+    }, 10000);
+
     return () => {
+      clearInterval(timer);
       void supabase?.removeChannel(channel);
     };
   }, [auth, loadAll]);
