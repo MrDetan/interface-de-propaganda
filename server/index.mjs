@@ -234,7 +234,7 @@ const server = http.createServer(async (req, res) => {
   sendJson(res, 404, { error: 'Ruta no encontrada' });
 });
 
-server.listen(PORT, '0.0.0.0', () => {
+server.listen(PORT, () => {
   console.log(`Servidor local sin limites activo en http://localhost:${PORT}`);
   console.log(`Datos guardados en: ${DATA_DIR}`);
 });
