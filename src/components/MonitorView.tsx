@@ -38,7 +38,7 @@ export function MonitorView({
   onExitMonitor,
 }: Props) {
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
-  const [lastSync, setLastSync] = useState<string>(new Date().toLocaleTimeString('es-MX'));
+  const [lastSync, setLastSync] = useState<string>('Al día');
   const [refreshing, setRefreshing] = useState(false);
 
   const refreshAll = async () => {
@@ -141,9 +141,9 @@ export function MonitorView({
     return pieces
       .flatMap((p) =>
         p.history.map((h) => ({
+          ...h,
           id: `${p.id}-${h.id}`,
           piece: p,
-          ...h,
         }))
       )
       .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
