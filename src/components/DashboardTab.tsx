@@ -241,7 +241,7 @@ export function DashboardTab({
         </div>
       )}
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 8 }}>
         <button className="btn btn-primary btn-block" onClick={onGoToNew}>
           <PlusCircle size={18} />
           Registrar nueva pieza en campo
@@ -255,9 +255,11 @@ export function DashboardTab({
       </div>
 
       {isBrigadista && (
-        <button className="btn btn-outline btn-block" onClick={onFinishWork}>
-          <span style={{ color: 'var(--warning)' }}>Terminar trabajo actual</span>
-        </button>
+        <div style={{ marginTop: 6 }}>
+          <button className="btn btn-outline btn-block" onClick={onFinishWork}>
+            <span style={{ color: 'var(--warning)' }}>Terminar trabajo actual</span>
+          </button>
+        </div>
       )}
     </>
   );

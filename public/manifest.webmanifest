@@ -3,6 +3,6 @@
   "short_name": "Propaganda INE",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#f1f5f9",
-  "theme_color": "#1d4ed8"
+  "background_color": "#faf7f8",
+  "theme_color": "#7c1931"
 }

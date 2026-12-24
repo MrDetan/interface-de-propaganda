@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import { ROLE_LABELS } from '../legalRules';
 import { KEYS, idbGet, idbSet } from '../storage';
-import { isSupabaseConfigured } from '../supabaseClient';
 import { saveSupportTicketToCloud } from '../syncService';
 import type { AppSession, SupportTicket, ThemeMode } from '../types';
 import { SUPPORT_TECH_NUMBER } from '../usersDb';
@@ -130,12 +129,6 @@ export function SettingsTab({
                   ? 'Conectado a internet'
                   : 'Modo sin conexión (datos guardados en teléfono)'}
               </span>
-            </div>
-            <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 4 }}>
-              Base de datos:{' '}
-              <strong>
-                {isSupabaseConfigured ? 'Supabase en la nube' : 'Modo local (IndexedDB)'}
-              </strong>
             </div>
             <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 10 }}>
               Registros pendientes de sincronizar: <strong>{pendingSyncCount}</strong>
