@@ -105,7 +105,7 @@ function Sync-UiState {
 }
 
 $pollTimer = New-Object System.Windows.Forms.Timer
-$pollTimer.Interval = 1000
+$pollTimer.Interval = 400
 $pollTimer.Add_Tick({
   if (Test-Path $script:tunnelLog) {
     $content = Get-Content $script:tunnelLog -Raw -ErrorAction SilentlyContinue
@@ -129,9 +129,9 @@ $btnCopy.Add_Click({
 $btnStart.Add_Click({
   if (-not (Test-ServerAlive)) {
     Get-Process -Name "cloudflared" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    $startupClass = [wmiclass]"Win32_ProcessStartup"
-    $startupInfo = $startupClass.CreateInstance()
-    $startupInfo.ShowWindow = 0
+    $startupInfo = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{
+      ShowWindow = [uint16]0
+    }
 
     $nodeRes = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
       CommandLine = "node `"$workDir\server\index.mjs`""
